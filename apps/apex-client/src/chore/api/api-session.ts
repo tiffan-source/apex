@@ -2,7 +2,7 @@ import { HttpBackend, HttpClient } from '@angular/common/http';
 import { DestroyRef, Injectable, inject, signal } from '@angular/core';
 import { API_URL } from './api.config';
 import { type ApiError, errorCodeOf, request, toApiError } from './api-error';
-import type { SignedInResponse } from './api.models';
+import { API_ROLES, type ApiRole, type SignedInResponse } from './api.models';
 
 /** Où la session est gardée entre deux visites, et partagée entre les onglets. */
 export const SESSION_STORAGE_KEY = 'apex:session';
@@ -24,6 +24,21 @@ export type RefreshOutcome = { renewed: true } | { renewed: false; failure: ApiE
 
 const NOT_RENEWED: RefreshOutcome = { renewed: false, failure: null };
 
+/**
+ * Les rôles connus parmi ceux qu'une session porte, chacun une fois : une valeur que ce client ne connaît pas
+ * (un rôle ajouté depuis) est ignorée, comme le fait le serveur ; pas de liste, pas de rôle.
+ */
+export function knownRoles(value: unknown): ApiRole[] {
+  if (!Array.isArray(value)) return [];
+  return API_ROLES.filter((role) => value.includes(role));
+}
+
+/** La session telle qu'elle est gardée : les rôles de la personne ramenés à ceux que ce client connaît. */
+function withKnownRoles(session: StoredSession): StoredSession {
+  return { ...session, user: { ...session.user, roles: knownRoles(session.user.roles) } };
+}
+
+/** Les rôles ne sont pas exigés : une session gardée avant que l'API ne les rende reste une session. */
 function isStoredSession(value: unknown): value is StoredSession {
   const candidate = value as Partial<StoredSession> | null;
   return (
@@ -36,13 +51,16 @@ function isStoredSession(value: unknown): value is StoredSession {
   );
 }
 
-/** La session gardée dans le navigateur ; null s'il n'y en a pas, si elle est illisible ou sans stockage. */
+/**
+ * La session gardée dans le navigateur ; null s'il n'y en a pas, si elle est illisible ou sans stockage. Une
+ * session gardée sans rôles (avant que l'API ne les rende) n'en a aucun jusqu'à son prochain renouvellement.
+ */
 export function readStoredSession(): StoredSession | null {
   try {
     const raw = globalThis.localStorage?.getItem(SESSION_STORAGE_KEY);
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
-    return isStoredSession(parsed) ? parsed : null;
+    return isStoredSession(parsed) ? withKnownRoles(parsed) : null;
   } catch {
     return null;
   }
@@ -78,6 +96,8 @@ export function expiresSoon(expiresAt: string, now = Date.now()): boolean {
  *   ni effacer la session qu'un autre onglet vient d'ouvrir.
  * - Une requête ne part qu'avec le jeton de la personne pour qui elle est partie (`owner`) : si une autre
  *   personne s'est connectée entre-temps (dans un autre onglet), elle n'en reçoit aucun.
+ * - Les rôles de la personne viennent avec chaque session rendue par l'API : un rôle donné ou retiré se lit
+ *   au renouvellement suivant, pas avant (le jeton d'accès garde les siens jusqu'à son expiration).
  */
 @Injectable({ providedIn: 'root' })
 export class ApiSession {
@@ -100,8 +120,9 @@ export class ApiSession {
 
   /** Ouvre la session rendue par l'API (connexion, création de compte, renouvellement). */
   open(session: StoredSession): void {
-    this.state.set(session);
-    writeStoredSession(session);
+    const opened = withKnownRoles(session);
+    this.state.set(opened);
+    writeStoredSession(opened);
   }
 
   /** Ferme la session : plus aucun jeton n'est envoyé. */

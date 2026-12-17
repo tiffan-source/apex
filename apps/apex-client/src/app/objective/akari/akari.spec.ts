@@ -1,22 +1,29 @@
 import { computed, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { NEVER } from 'rxjs';
 import { motsAEviter } from '@empreinte-studio/angular/core';
 import { ObjectiveStore } from '../../../chore/stores/objective.store';
 import { AnnoncesStore } from '../../../chore/stores/annonces.store';
 import { SessionStore } from '../../../chore/stores/session.store';
+import { AkariWritesStore } from '../../../chore/stores/akari-writes.store';
+import { AssistantApi } from '../../../chore/api/assistant.api';
+import { ApiError } from '../../../chore/api/api-error';
+import type { WorkflowState } from '../../../chore/api/api.models';
 import type { ObjectiveViewModel, TaskViewModel } from '../../../chore/models/objective.viewmodel';
 import { rootObjectiveOptions, toObjectiveDetail } from '../../../chore/mapper/objective-view.mapper';
 import { voiceIssues } from '../../../chore/constants/messages.constante';
-import { Akari, JOURNAL_REPLY_ID, objectiveInvitation, permissionPrompt, stageInvitation } from './akari';
+import { Akari, JOURNAL_REPLY_ID, QUOTA_REPLY_ID, objectiveInvitation, permissionPrompt, stageInvitation } from './akari';
 import { UNTITLED_STAGE, stageStateTitle } from '../stage-labels';
 import { AKARI_JOURNAL, AKARI_STATUS, AKARI_STILL_THINKING, AKARI_TAKING_LONGER, akariStatusLine } from './activity.mapper';
 import { AKARI_REPLIED, AKARI_REPORTS, ChatStore } from './chat.store';
 import type { MessageViewModel, PermissionRequestViewModel } from './chat.models';
+import { AKARI_CLOSED, akariQuotaPhrase } from './quota.mapper';
 
 /*
  * L'écran Akari d'un objectif, avec des stores simulés : l'en-tête, la conversation (répliques,
- * invitations, demandes d'accord, ligne d'état, zone de réponse), l'arête à droite, et la voix.
+ * invitations, demandes d'accord, ce que le compte ne permet pas, ligne d'état, zone de réponse), l'arête à
+ * droite, et la voix.
  * La conversation est le composant e-conversation d'Empreinte : son défilement (ouverture sur les dernières
  * répliques, suivi de la fin, « Dernières répliques ») est vérifié par ses propres tests.
  */
@@ -39,9 +46,13 @@ const HISTORY: MessageViewModel[] = [
   { id: 'm2', sender: 'assistant', content: 'Alors commençons par **l’endurance**.', timestamp: new Date(2026, 9, 20, 10) },
 ];
 
+/** Ce qu'Akari dit quand le quota du compte est atteint (3 réponses au total, la règle de départ). */
+const QUOTA_REACHED = akariQuotaPhrase({ limit: 3, used: 3, window: 'total', resetsAt: null });
+
 /** Un ChatStore simulé : des signaux réglables et des méthodes espionnées. */
 function fakeChat() {
   const messages = signal<MessageViewModel[]>([]);
+  const draft = signal('');
   return {
     messages,
     orderLatestMessages: computed(() => [...messages()].sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime())),
@@ -53,6 +64,9 @@ function fakeChat() {
     permissionRequest: signal<PermissionRequestViewModel | null>(null),
     processingStatus: signal<string>(AKARI_STATUS.thinking),
     journal: signal<string[]>([]),
+    draft,
+    quotaRefusal: signal<string | null>(null),
+    writeDraft: vi.fn((written: string) => draft.set(written)),
     clearMessages: vi.fn(),
     loadChatHistory: vi.fn(),
     initWorkflow: vi.fn(),
@@ -460,6 +474,192 @@ describe('Akari : les demandes d’accord', () => {
   });
 });
 
+describe('Akari : ce que le compte ne permet pas', () => {
+  it('Akari le dit dans le fil, après les messages, sans bouton ni note', async () => {
+    const { root } = await setup({ history: HISTORY, configure: (c) => c.quotaRefusal.set(QUOTA_REACHED) });
+    const replies = repliesOf(root);
+    expect(replies).toHaveLength(3);
+
+    const refusal = lastReply(root);
+    expect(refusal.classList).toContain('e-replique--assistant');
+    expect(signatureOf(refusal)).toBe('Akari');
+    expect(text(refusal.querySelector('.e-replique__texte'))).toBe('Ton compte me permet 3 réponses, et je te les ai données.');
+    // Rien, dans l'application, ne change ce que le compte permet : la réplique n'a pas de bouton.
+    expect(refusal.querySelector('button, a')).toBeNull();
+    expect(root.querySelector('e-conversation aside')).toBeNull();
+    expect(QUOTA_REPLY_ID).toBe('akari-quota');
+  });
+
+  it('s’en va quand le compte permet de nouveau d’écrire', async () => {
+    const { fixture, chat, root } = await setup({ history: HISTORY, configure: (c) => c.quotaRefusal.set(QUOTA_REACHED) });
+    chat.quotaRefusal.set(null);
+    await refresh(fixture);
+    expect(repliesOf(root)).toHaveLength(2);
+    expect(text(root)).not.toContain('Ton compte');
+  });
+
+  it('n’invite pas à ce que le compte ne permet pas : ni étapes, ni pas', async () => {
+    const empty = await setup({ configure: (c) => c.quotaRefusal.set(AKARI_CLOSED) });
+    expect(buttonNamed(empty.root, 'Propose-moi des étapes')).toBeUndefined();
+    expect(text(lastReply(empty.root).querySelector('.e-replique__texte'))).toBe(AKARI_CLOSED);
+    TestBed.resetTestingModule();
+
+    const stage = await setup({ etape: 'endurance', history: HISTORY, configure: (c) => c.quotaRefusal.set(QUOTA_REACHED) });
+    expect(buttonNamed(stage.root, 'Propose-moi des pas')).toBeUndefined();
+
+    // Le quota se relève : l'invitation revient.
+    stage.chat.quotaRefusal.set(null);
+    await refresh(stage.fixture);
+    expect(buttonNamed(stage.root, 'Propose-moi des pas')).toBeDefined();
+  });
+
+  it('laisse la zone de réponse ouverte : le serveur est seul juge du prochain envoi', async () => {
+    const { fixture, chat, root } = await setup({ history: HISTORY, configure: (c) => c.quotaRefusal.set(QUOTA_REACHED) });
+    const area = textarea(root);
+    expect(area.disabled).toBe(false);
+    area.value = 'Et maintenant ?';
+    area.dispatchEvent(new Event('input'));
+    await refresh(fixture);
+    expect(sendButton(root).disabled).toBe(false);
+
+    sendButton(root).click();
+    await refresh(fixture);
+    expect(chat.sendMessageToAi).toHaveBeenCalledWith({ message: 'Et maintenant ?', objectiveId: 'semi' });
+  });
+
+  it('reste avant la demande d’accord d’un tour venu d’ailleurs, qui attend sa réponse en dernier', async () => {
+    const { root } = await setup({
+      history: HISTORY,
+      configure: (c) => {
+        c.quotaRefusal.set(QUOTA_REACHED);
+        c.canSendMessage.set(false);
+        c.isAwaitingPermission.set(true);
+        c.permissionRequest.set({ kind: 'stage', title: 'Portfolio', parentId: 'semi' });
+      },
+    });
+    const last = repliesOf(root).slice(-2).map((reply) => text(reply.querySelector('.e-replique__texte')));
+    expect(last).toEqual([QUOTA_REACHED, "Je te propose d'ajouter l'étape « Portfolio ». On l'ajoute ?"]);
+  });
+});
+
+describe('Akari : un message refusé, avec le vrai ChatStore', () => {
+  const READY: WorkflowState = { objectiveId: 'semi', status: 'ready', activity: null, pendingToolCall: null, lastRegisteredMessage: null, lastError: null };
+  const quotaExceeded = () =>
+    new ApiError('AKARI_QUOTA_EXCEEDED', 403, 'Akari quota exceeded', [], { limit: 3, used: 3, window: 'total', resetsAt: null });
+
+  /** L'écran et son ChatStore, sur une API simulée : une conversation déjà commencée, Akari au repos. */
+  async function opened(sendMessage: (objectiveId: string, content: string) => Promise<WorkflowState>) {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const assistant = {
+      conversation: vi.fn().mockResolvedValue({
+        id: 'c1',
+        messages: [{ id: 'm1', sender: 'u1', content: 'Je veux courir un semi en mai.', createdAt: new Date(2026, 9, 20, 9).toISOString() }],
+      }),
+      state: vi.fn(async () => READY),
+      sendMessage: vi.fn(sendMessage),
+      respondToPermission: vi.fn(),
+      events: vi.fn(() => NEVER),
+    };
+    TestBed.configureTestingModule({
+      imports: [Akari],
+      providers: [
+        provideRouter([]),
+        { provide: ObjectiveStore, useValue: fakeObjectives() },
+        {
+          provide: SessionStore,
+          useValue: {
+            currentUser: signal({ id: 'u1', name: 'Léa Martin', email: 'lea@exemple.fr' }),
+            isAuthenticated: signal(true),
+            renewRoles: vi.fn(async () => false),
+          },
+        },
+        { provide: AssistantApi, useValue: assistant },
+        { provide: AkariWritesStore, useValue: { reloadAfterWrite: vi.fn(), reloadAfterTurnElsewhere: vi.fn() } },
+      ],
+    });
+    const annonces = TestBed.inject(AnnoncesStore);
+    const annoncer = vi.spyOn(annonces, 'annoncer');
+    const signaler = vi.spyOn(annonces, 'signaler');
+
+    const fixture = TestBed.createComponent(Akari);
+    fixture.componentRef.setInput('id', 'semi');
+    const root = fixture.nativeElement as HTMLElement;
+    const shown = async (expectation: () => void) =>
+      vi.waitFor(async () => {
+        await refresh(fixture);
+        expectation();
+      });
+    // L'historique est là et Akari écoute : la personne écrit et envoie.
+    const send = async (message: string) => {
+      const area = textarea(root);
+      area.value = message;
+      area.dispatchEvent(new Event('input'));
+      await shown(() => expect(sendButton(root).disabled).toBe(false));
+      area.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      // L'API simulée répond aussitôt : le refus arrive avant que l'écran se soit redessiné.
+      await new Promise((resolve) => setTimeout(resolve));
+    };
+    await shown(() => expect(repliesOf(root)).toHaveLength(1));
+    return { fixture, root, assistant, annoncer, signaler, shown, send };
+  }
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it('quota atteint : Akari le dit dans le fil, sans note, et le message revient dans la zone de réponse', async () => {
+    const { root, assistant, annoncer, signaler, shown, send } = await opened(async () => {
+      throw quotaExceeded();
+    });
+
+    await send('Et ensuite ?');
+    await shown(() => expect(text(lastReply(root).querySelector('.e-replique__texte'))).toBe(QUOTA_REACHED));
+
+    expect(assistant.sendMessage).toHaveBeenCalledWith('semi', 'Et ensuite ?');
+    // Le message quitte le fil (l'historique, puis la réplique d'Akari) et revient, prêt à repartir.
+    expect(repliesOf(root)).toHaveLength(2);
+    expect(textarea(root).value).toBe('Et ensuite ?');
+    await shown(() => expect(sendButton(root).disabled).toBe(false));
+    expect(annoncer).toHaveBeenCalledWith(QUOTA_REACHED);
+    expect(signaler).not.toHaveBeenCalled();
+  });
+
+  it('le message rendu repart tel quel, et passe quand le compte le permet de nouveau', async () => {
+    let allowed = false;
+    const { root, assistant, shown } = await opened(async (_, content) => {
+      if (!allowed) throw quotaExceeded();
+      return { ...READY, lastRegisteredMessage: { id: 'm2', sender: 'u1', content, createdAt: new Date().toISOString() } };
+    });
+    const area = textarea(root);
+    area.value = 'Et ensuite ?';
+    area.dispatchEvent(new Event('input'));
+    await shown(() => expect(sendButton(root).disabled).toBe(false));
+    sendButton(root).click();
+    await shown(() => expect(textarea(root).value).toBe('Et ensuite ?'));
+    await shown(() => expect(sendButton(root).disabled).toBe(false));
+
+    // Le compte est passé premium, ou la règle a été relevée : le serveur accepte.
+    allowed = true;
+    sendButton(root).click();
+    await shown(() => expect(repliesOf(root).map((reply) => text(reply.querySelector('.e-replique__texte')))).toEqual([
+      'Je veux courir un semi en mai.',
+      'Et ensuite ?',
+    ]));
+    expect(assistant.sendMessage).toHaveBeenCalledTimes(2);
+    expect(textarea(root).value).toBe('');
+    expect(text(root)).not.toContain('Ton compte');
+  });
+
+  it('un tour déjà en cours : la note de la coque le dit, et le message revient aussi', async () => {
+    const { root, signaler, shown, send } = await opened(async () => {
+      throw new ApiError('WORKFLOW_BUSY', 409, 'Workflow busy');
+    });
+
+    await send('Et ensuite ?');
+    await shown(() => expect(textarea(root).value).toBe('Et ensuite ?'));
+    expect(signaler).toHaveBeenCalledWith(AKARI_REPORTS.busy);
+    expect(repliesOf(root)).toHaveLength(1);
+  });
+});
+
 describe('Akari : la ligne d’état et la zone de réponse', () => {
   it('dit ce que fait Akari, dans une région annoncée', async () => {
     const { fixture, chat, root } = await setup({ history: HISTORY });
@@ -593,6 +793,69 @@ describe('Akari : la ligne d’état et la zone de réponse', () => {
     expect(sendButton(root).disabled).toBe(true);
     textarea(root).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     expect(chat.sendMessageToAi).not.toHaveBeenCalled();
+  });
+
+  it('confie à ChatStore ce que la personne écrit, et le vide après l’envoi', async () => {
+    const { fixture, chat, root } = await setup({ history: HISTORY });
+    const area = textarea(root);
+    area.value = 'On garde janvier libre ?';
+    area.dispatchEvent(new Event('input'));
+    await refresh(fixture);
+    expect(chat.draft()).toBe('On garde janvier libre ?');
+
+    area.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await refresh(fixture);
+    expect(chat.draft()).toBe('');
+  });
+
+  it('un message refusé revient dans la zone de réponse, prêt à repartir', async () => {
+    const { fixture, chat, root } = await setup({ history: HISTORY });
+    const area = textarea(root);
+    area.value = 'On garde janvier libre ?';
+    area.dispatchEvent(new Event('input'));
+    await refresh(fixture);
+    area.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await refresh(fixture);
+    expect(textarea(root).value).toBe('');
+
+    // ChatStore le rend (quota atteint, tour déjà en cours, message trop long…).
+    chat.draft.set('On garde janvier libre ?');
+    await refresh(fixture);
+    expect(textarea(root).value).toBe('On garde janvier libre ?');
+    expect(sendButton(root).disabled).toBe(false);
+
+    sendButton(root).click();
+    await refresh(fixture);
+    expect(chat.sendMessageToAi).toHaveBeenCalledTimes(2);
+    expect(chat.sendMessageToAi).toHaveBeenLastCalledWith({ message: 'On garde janvier libre ?', objectiveId: 'semi' });
+  });
+
+  it('un message refusé aussitôt revient aussi : avant même que l’écran se soit redessiné', async () => {
+    const { fixture, chat, root } = await setup({ history: HISTORY });
+    const area = textarea(root);
+    area.value = 'On garde janvier libre ?';
+    area.dispatchEvent(new Event('input'));
+    await refresh(fixture);
+
+    // Le refus arrive dans la foulée de l'envoi (session terminée, réponse immédiate…) : la zone vient
+    // d'être vidée, et le texte rendu est le même qu'avant l'envoi.
+    area.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    chat.draft.set('On garde janvier libre ?');
+    await refresh(fixture);
+    expect(textarea(root).value).toBe('On garde janvier libre ?');
+    expect(sendButton(root).disabled).toBe(false);
+  });
+
+  it('rend le texte devant ce que la personne a écrit depuis, sans rien lui faire perdre', async () => {
+    const { fixture, chat, root } = await setup({ history: HISTORY });
+    const area = textarea(root);
+    area.value = 'Autre chose :';
+    area.dispatchEvent(new Event('input'));
+    await refresh(fixture);
+
+    chat.draft.set('Bonjour\nAutre chose :');
+    await refresh(fixture);
+    expect(textarea(root).value).toBe('Bonjour\nAutre chose :');
   });
 });
 
@@ -784,6 +1047,8 @@ describe('Akari : la voix', () => {
     AKARI_TAKING_LONGER,
     ...Object.values(AKARI_REPORTS),
     AKARI_REPLIED,
+    AKARI_CLOSED,
+    QUOTA_REACHED,
   ];
 
   it.each(texts)('« %s » parle comme Empreinte', (phrase) => {
@@ -803,6 +1068,8 @@ describe('Akari : la voix', () => {
       { configure: (_, store) => { store.objectives.set([]); store.objectivesLoaded.set(false); store.error.set('chargement non abouti'); } },
       { id: 'inconnu' },
       { history: HISTORY, configure: (c) => { c.isAwaitingPermission.set(true); c.permissionRequest.set({ kind: 'other' }); } },
+      { history: HISTORY, configure: (c) => c.quotaRefusal.set(QUOTA_REACHED) },
+      { configure: (c) => c.quotaRefusal.set(AKARI_CLOSED) },
     ];
     for (const state of states) {
       const { root } = await setup(state);

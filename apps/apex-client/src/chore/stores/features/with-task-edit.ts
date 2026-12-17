@@ -31,7 +31,8 @@ export function withTaskEdit() {
       /**
        * Une commande du geste, pour ces champs : acceptée, ils prennent ce que l'API rend ; refusée, ils reviennent
        * seuls en arrière, le reste du geste garde sa chance. Un pas inconnu de l'API quitte l'écran ; une étape
-       * de destination inconnue aussi, et le pas revient où il était.
+       * de destination inconnue aussi, et le pas revient où il était. (L'API répond de même pour une destination
+       * hors de l'arbre du pas, que l'écran ne propose pas : il n'offre que les étapes de son objectif.)
        */
       const command = (
         old: TaskViewModel,

@@ -33,7 +33,15 @@ Le détail est dans `docs/features/migration-empreinte.md`, § 11.
 - [] Apex Brain : tenir à jour le `done` des objectifs et des étapes, et le rendre après une commande sur un pas ; d'ici là, aucune étape n'apparaît faite
 - [] Le focus du jour (`GET /v2/tasks/today-focus`, `whatIsTodayFocus`) : aucun écran ne s'en sert encore
 - [] Apex Brain : rendre le quadrant de chaque pas dans l'arbre BFF ; puis réafficher la matrice et le quadrant des pas
-- [] Akari : remplacer l'interrogation chaque seconde par un flux (SSE) côté API
+- [x] Akari : le client suit le flux de l'assistant (`GET /v2/objectives/{id}/assistant/events`) : la réponse est lue dès qu'elle est annoncée, et un tour joué dans un autre onglet ou sur un autre appareil arrive à l'écran
+- [] Apex Brain : le flux n'annonce que la réponse d'Akari ; tant qu'il ne porte ni la demande d'accord ni la fin d'un tour en panne, l'interrogation chaque seconde reste pendant un tour
+- [x] Les rôles du compte (`standard`, `premium`, `admin`) : lus dans la session, écrits dans la coque (« Compte premium »), relus après un refus d'Akari
+- [x] Le quota d'Akari : le refus (`AKARI_QUOTA_EXCEEDED`, `FORBIDDEN`) est dit par Akari dans le fil, avec la limite et le moment du retour
+- [] Apex Brain : une lecture de ce que le compte peut encore envoyer à Akari ; aujourd'hui, seul un refus le dit
+- [] Collaboration, Akari par participant, un flux par personne (`GET /v2/events`) : décidés dans Apex Brain (ADR 0012 à 0014), pas construits ; `ApiEventStream` servira au flux par personne
+- [] L'application mobile : brancher les mêmes services (rôles, quota, flux)
+
+L'intégration des rôles, du quota et du flux est décrite dans `docs/features/integration-apex-brain.md`.
 
 ### Empreinte, en amont (dépôt `empreinte-studio/empreinte`)
 - [x] `motsAEviter` voit les mots accentués (0.6.0)
@@ -53,5 +61,5 @@ Le détail est dans `docs/features/migration-empreinte.md`, § 11.
 - [] Contrôle visuel de chaque écran dans le navigateur (Jour, Nuit, 375px, clavier, `GardienSceau`), avec une session sur Apex Brain (local ou hébergé)
 - [x] Un état de réussite ou d'échec propre à chaque action d'`ObjectiveStore` : `OptimisticWrites` rend l'issue de chaque geste au store, `requestStatus` ne dit que le chargement
 - [x] Un état « injoignable » dans `ChatStore` : l'interrogation continue pendant une panne, la note de la coque le dit puis s'en va
-- [] Akari : remettre dans la zone de réponse un message refusé ou qui n'est pas parvenu (`[(brouillon)]` d'`e-conversation`)
+- [x] Akari : un message refusé, ou qui n'est pas parvenu, revient dans la zone de réponse
 - [] Décider du sort des 18 utilitaires `.ds-*` inutilisés (`apps/apex-client/src/styles/layout.css`)

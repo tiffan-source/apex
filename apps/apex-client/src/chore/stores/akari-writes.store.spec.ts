@@ -1,5 +1,6 @@
 import { EnvironmentInjector, createEnvironmentInjector, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { NEVER } from 'rxjs';
 import { ChatStore } from '../../app/objective/akari/chat.store';
 import { AssistantApi } from '../api/assistant.api';
 import { ApiError } from '../api/api-error';
@@ -42,6 +43,8 @@ function setup() {
       if (granted) current = state(EXECUTING);
       return current;
     }),
+    // Le flux de l'assistant, que ChatStore suit : ici, il n'annonce rien.
+    events: vi.fn(() => NEVER),
   };
   const objectives = { loadObjectives: vi.fn() };
 
@@ -224,6 +227,14 @@ describe('AkariWritesStore', () => {
     setState(state('reviewing'));
     await tick(AKARI_WRITE_POLL_INTERVAL);
     expect(objectives.loadObjectives).toHaveBeenCalledTimes(1);
+  });
+
+  it('un tour joué ailleurs (un autre onglet, un autre appareil) : les objectifs sont rechargés, une fois', () => {
+    const { store, assistant, objectives } = setup();
+    store.reloadAfterTurnElsewhere();
+    expect(objectives.loadObjectives).toHaveBeenCalledTimes(1);
+    // Rien à attendre : le tour est fini quand ChatStore l'apprend.
+    expect(assistant.state).not.toHaveBeenCalled();
   });
 
   it('ne recharge rien quand la personne refuse', async () => {

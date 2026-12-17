@@ -21,6 +21,7 @@ const task = (objectiveId: string): StageTaskViewModel => ({
   importance: 4,
   urgency: 2,
   objectiveId,
+  saved: true,
 });
 
 describe('EditTaskSheet', () => {
@@ -93,7 +94,7 @@ describe('EditTaskSheet', () => {
     });
 
     it("se ferme sans rien envoyer quand rien n'a changé, même en reprenant son étape", async () => {
-      // Une modification réenregistre aussi les pas voisins en base : rien ne part pour rien
+      // Une commande n'écrit que le champ qu'elle change : sans changement, rien ne part
       type(' Courir 5 km ');
       model().update((value) => ({ ...value, stageId: 'stage-2' }));
       await submit();

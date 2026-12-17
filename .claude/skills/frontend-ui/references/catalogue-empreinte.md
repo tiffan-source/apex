@@ -432,7 +432,7 @@ Hôte : `e-note`, `e-note--large`, `aria-label`. Rendu : `p.e-note__qui` (signat
 | `statut` | `string` | `''` | Ce que fait Akari (« Akari réfléchit… »), dans un `p[role=status][aria-live=polite]` sous la dernière réplique ; sans place quand il est vide. |
 | `pret` | bool | `true` | L'envoi est possible. Faux : on écrit quand même, mais Entrée et « Envoyer » attendent. |
 | `saisie` | bool | `true` | Afficher la zone de réponse. |
-| `brouillon` | `model<string>` | `''` | Ce qui est écrit, en `[(brouillon)]` si l'écran veut le garder ; vidé après un envoi. |
+| `brouillon` | `model<string>` | `''` | Ce qui est écrit, en `[(brouillon)]` si l'écran veut le garder ; vidé après un envoi. Pour y remettre un texte après coup (un message refusé), voir le skill, § 7 « Conversation ». |
 | `assistant`, `personne` | `string` | `'Akari'`, `'Toi'` | Les signatures, reprises aussi par les `li[eReplique]` posés dans la conversation. |
 | `libelle`, `libelleSaisie`, `indication` | `string` | « Conversation avec Akari », « Réponds à Akari », « Réponds à Akari… » | Nom du fil (région qui défile, `tabindex=0`), libellé masqué et texte indicatif (`placeholder`) de la zone de réponse ; par défaut, ils reprennent `assistant`. |
 | `libelleEnvoyer`, `libelleRetour` | `string` | « Envoyer », « Dernières répliques » | Le bouton d'envoi (icône seule) et celui qui ramène à la fin. |
