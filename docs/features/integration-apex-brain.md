@@ -124,7 +124,7 @@ Un tour trouvé en cours à l'ouverture de l'écran n'est pas « joué ailleurs 
 
 Ils ne viennent pas des nouveautés du serveur : ils attendaient leur geste depuis le portage.
 
-- **Déconnexion.** « Me déconnecter » est la dernière entrée du menu « Réglages », après un séparateur, dans le bas de la navigation comme sur mobile. `SessionStore.logout()` appelle `POST /v2/auth/logout` avec le jeton de la personne (renouvelé s'il le faut : c'est la session du serveur qui se ferme), puis ferme la session du navigateur, que le serveur ait répondu ou non, au bout de 4 s au plus. `provideSessionEndRedirect` ramène alors à la connexion, dans cet onglet et dans les autres. Si une autre personne s'est connectée entre-temps dans un autre onglet, sa session ne se ferme pas.
+- **Déconnexion.** « Me déconnecter » est la dernière entrée du menu « Réglages », après un séparateur, dans le bas de la navigation comme sur mobile. `SessionStore.logout()` appelle `POST /v2/auth/logout` avec le jeton de la personne (renouvelé s'il le faut : c'est la session du serveur qui se ferme), puis ferme la session du navigateur, que le serveur ait répondu ou non, au bout de 4 s au plus. `provideSessionEndRedirect` ramène alors à la connexion, dans cet onglet et dans les autres. Si une autre personne s'est connectée entre-temps dans un autre onglet, sa session ne se ferme pas. Sur ordinateur, le menu du bas de la navigation se déplie aujourd'hui sous la fenêtre (un défaut d'`e-menu` dans Empreinte 0.6.0, § 7) : « Me déconnecter » s'y atteint au clavier, pas à la souris, tant qu'Empreinte ne l'a pas corrigé. Sous 760px, le menu du bandeau s'ouvre dans la fenêtre.
 - **Retirer une échéance.** Dans les feuilles « Modifier l'objectif » et « Modifier l'étape », « Pour quand » est facultatif : vider le champ envoie `removeObjectiveDeadline`, et l'aide du champ le dit quand une date est posée. Un champ laissé tel quel n'envoie plus rien pour l'échéance. Une date laissée incomplète n'est pas un champ vidé : le navigateur la signale, la feuille écrit « Cette valeur n'est pas lisible. Vérifie ce que tu as écrit. » et n'enregistre rien. La phrase « Pour l'instant, un horizon ne se retire pas. » a disparu.
 
 ## 5. Les décisions
@@ -158,7 +158,20 @@ Chaque lot passe les contrôles du dépôt : `npx nx run-many -t lint typecheck 
 
 Les tests unitaires couvrent les phrases du quota par fenêtre et par fuseau, les refus dans `ChatStore`, le brouillon rendu (y compris un refus arrivé avant que l'écran se redessine), la lecture tolérante des rôles, le libellé du compte, le renouvellement suivi d'un seul nouvel envoi, la lecture du flux (trames coupées, CRLF, commentaires, `retry`), son jeton, ses réouvertures et ce qui le termine, puis les réactions de `ChatStore` à chaque annonce. `testing/fake-stream-fetch.ts` joue le serveur d'un flux dans les tests.
 
-Le scénario à jouer dans le navigateur, contre Apex Brain lancé en local : trois messages acceptés avec un compte `standard`, le quatrième refusé avec sa réplique et le message rendu ; la réponse d'Akari annoncée par le flux ; un tour joué dans un second onglet, qui arrive dans le premier. En Jour, en Nuit et à 375px.
+Contrôle dans le navigateur fait le 17 décembre 2026, les cinq lots réunis, dans un Chrome piloté par Playwright, contre Apex Brain lancé en local sur ses doublures en mémoire (celles de ses tests, `apps/api/test/support/test-app.ts` : les rôles y sont lus dans le jeton comme avec Supabase, et une IA de doublure répond après un délai) :
+
+- **Quota.** Trois messages acceptés avec un compte `standard`, le quatrième refusé : la réplique d'Akari dans le fil, le message revenu dans la zone de réponse restée ouverte, aucune note dans la coque, et l'application n'écrit rien dans la console. Les phrases des fenêtres `day` et `month`, celle d'un compte sans règle, puis un message accepté de nouveau quand la fenêtre repart.
+- **Rôles.** « Compte standard » sous le nom. Le compte passé premium côté serveur : l'envoi suivant, une minute après le premier refus, renouvelle la session et repart seul, et la coque écrit « Compte premium ». Une session gardée sans rôles reste ouverte.
+- **Flux.** La réponse est lue à l'annonce : sur un tour de 2,4 s, affichée après 2,4 s avec le flux, 3,1 s sans lui. Un tour joué dans un second onglet arrive dans le premier au même instant, conversation et objectifs relus ; une étape acceptée dans un onglet arrive sur l'arête de l'autre. L'onglet caché ferme son flux et le rouvre à son retour. Au repos, un seul flux reste ouvert plus d'une minute, sans autre requête. Flux coupé, l'interrogation suffit, sans note.
+- **Échéance.** Vider « Pour quand » n'envoie que `remove-deadline`, pour l'objectif puis pour une étape, et l'horizon ne revient pas au rechargement. Une date incomplète n'envoie rien, et le champ le dit.
+- **Déconnexion.** Au clavier sur ordinateur, à la souris à 375px : `POST /v2/auth/logout`, retour à la connexion dans les deux onglets, l'ancien jeton refusé par le serveur. Serveur muet, la session du navigateur se ferme après 4 s.
+- En Jour et en Nuit, à 1440 et à 375px, sans débordement horizontal.
+
+Trois défauts trouvés et corrigés : le type du compte était coupé après « Compte » dans la colonne du nom (il a maintenant sa ligne) ; un refus du compte s'écrivait dans la console comme une panne ; l'heure du retour pouvait se couper entre le nombre et son « h » (ses espaces sont insécables).
+
+Un défaut trouvé et laissé, parce qu'il vient d'Empreinte : sur ordinateur, le menu « Réglages » du bas de la navigation se déplie sous la fenêtre. `e-menu` (0.6.0) choisit sa position avant de rendre ses entrées ; vide, le panneau tient sous le bouton, et rien ne le replace ensuite. Les thèmes et « Me déconnecter » ne s'y atteignent donc qu'au clavier. C'était déjà vrai pour le choix du thème avant ce chantier (mesuré sur `main`). Le correctif est à faire dans Empreinte : recalculer la position du menu une fois ses entrées rendues.
+
+Non vérifié : une vraie réponse d'Akari (Gemini), Supabase, le serveur hébergé (ses lenteurs, un flux coupé par l'hébergeur ou un proxy), Firefox et Safari, un lecteur d'écran.
 
 Hors de portée d'un poste de développement : les règles `akari-rules` du Firestore de production, à vérifier dans la console.
 
@@ -168,6 +181,7 @@ L'intégration ne touche ni au serveur, ni au mobile, ni à ce que le serveur n'
 
 - **Pas construit côté serveur** : la collaboration, Akari par participant et `GET /v2/events` (§ 3).
 - **Écarté par le périmètre V1** : le focus du jour et la matrice (`docs/features/migration-empreinte.md`, § 3).
+- **Dans Empreinte** : `e-menu` doit recalculer sa position une fois ses entrées rendues (§ 7). D'ici là, sur ordinateur, les réglages du bas de la navigation (thème, déconnexion) ne s'atteignent qu'au clavier.
 - **Ensuite** : l'application mobile, sur le même contrat.
 
 Trois suggestions pour le serveur :

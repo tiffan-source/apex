@@ -50,6 +50,7 @@ L'intégration des rôles, du quota et du flux est décrite dans `docs/features/
 - [x] Un composant « réplique » pour Akari : `e-conversation`, `ol[eFil]`, `li[eReplique]` (0.3.0)
 - [] `ELienNav` ne pose la corne que pour `aria-current="page"`
 - [] `e-menu` sans état choisi
+- [] `e-menu` : près du bas de la fenêtre, il se déplie sous elle (sa position est choisie avant le rendu de ses entrées) ; sur ordinateur, le menu « Réglages » de la coque (thèmes, « Me déconnecter ») ne s'atteint qu'au clavier
 - [] `e-matrice` : axes faux sous 640px, compte non personnalisable, titres figés
 - [] `e-arete` : pas de brouillon, noms tronqués, pas d'id dans `choisir`, étape choisie non marquée
 - [] `e-filtres` : pas de nom accessible par option (le libellé coupé est le seul nom du bouton)
