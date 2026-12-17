@@ -9,11 +9,25 @@
 
 // #region authentification
 
-/** La personne connectée. `name` : son nom d'affichage, à défaut son adresse e-mail. */
+/**
+ * Les rôles d'un compte (apex-brain, ADR 0008), du plus simple au plus étendu. Ils se cumulent : un compte
+ * premium garde `standard`. Le serveur les lit dans le jeton d'accès et reste seul juge de ce qu'un rôle ouvre
+ * (403 `FORBIDDEN` sur une route réservée) : le client ne s'en sert que pour l'affichage.
+ */
+export const API_ROLES = ['standard', 'premium', 'admin'] as const;
+export type ApiRole = (typeof API_ROLES)[number];
+
+/**
+ * La personne connectée, rendue par la connexion, la création de compte, le renouvellement de session et
+ * GET /v2/auth/me. `name` : son nom d'affichage, à défaut son adresse e-mail. `roles` : au moins `standard`
+ * pour tout compte ; vide si ses rôles lui ont été retirés (accès à rien). Un rôle donné ou retiré n'apparaît
+ * qu'au renouvellement suivant de la session (une heure au plus).
+ */
 export type ApiUser = {
   id: string;
   name: string;
   email: string;
+  roles: ApiRole[];
 };
 
 /** Les jetons d'une session ouverte. `expiresAt` : l'expiration du jeton d'accès (ISO 8601). */

@@ -3,7 +3,7 @@ import { MessageViewModel } from "./chat.models";
 import { SessionStore } from "../../../chore/stores/session.store";
 import { computed, inject } from "@angular/core";
 import { rxMethod } from "@ngrx/signals/rxjs-interop";
-import { EMPTY, catchError, concatMap, defer, exhaustMap, from, pipe, switchMap, takeWhile, tap, timer } from "rxjs";
+import { EMPTY, catchError, concatMap, defer, exhaustMap, from, pipe, switchMap, takeWhile, tap, throwError, timer } from "rxjs";
 import { tapResponse } from "@ngrx/operators";
 import { akariJournal, akariStatusLine } from "./activity.mapper";
 import { CREATE_STAGE_TOOL, CREATE_TASK_TOOL, MessageMapper } from "./message.mapper";
@@ -352,6 +352,21 @@ export const ChatStore = signalStore(
       )
     );
 
+    // L'envoi d'un message. Un refus du compte (quota, aucun accès) peut dater d'avant un changement de rôle : le
+    // jeton d'accès garde les rôles de sa création (une heure au plus). La session est alors renouvelée une fois ;
+    // si les rôles du compte ont changé (un passage premium), le message repart une fois, et c'est cette réponse
+    // qui compte. Jamais plus : un second refus est dit tel quel.
+    const sendWithCurrentRoles = (objectiveId: string, message: string) =>
+      defer(() => assistant.sendMessage(objectiveId, message)).pipe(
+        catchError((refusal) =>
+          isAccountRefusal(errorCodeOf(refusal))
+            ? from(sessionStore.renewRoles()).pipe(
+                switchMap((changed) => (changed ? defer(() => assistant.sendMessage(objectiveId, message)) : throwError(() => refusal)))
+              )
+            : throwError(() => refusal)
+        )
+      );
+
     // Le quota se relève à cet instant : la réplique qui disait d'attendre s'en va (null : plus rien à attendre).
     // Le serveur reste seul juge : l'horloge de l'appareil ne fait que retirer une phrase.
     const forgetQuotaRefusalAt = rxMethod<Date | null>(
@@ -441,7 +456,7 @@ export const ChatStore = signalStore(
           }]
         })),
         concatMap(({tempId, message, objectiveId}) =>
-          from(assistant.sendMessage(objectiveId, message)).pipe(
+          sendWithCurrentRoles(objectiveId, message).pipe(
             tap((state) => {
               // Accepté : le compte permet d'écrire à Akari, la réplique qui disait le contraire s'en va.
               patchState(store, { quotaRefusal: null });

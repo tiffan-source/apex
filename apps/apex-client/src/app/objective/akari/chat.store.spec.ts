@@ -75,11 +75,13 @@ function setup() {
   };
   const akariWrites = { reloadAfterWrite: vi.fn() };
   const annonces = { annoncer: vi.fn(), signaler: vi.fn(), retirer: vi.fn() };
+  // Les rôles du compte n'ont pas changé, sauf dans les tests qui le disent.
+  const session = { isAuthenticated: signal(true), renewRoles: vi.fn(async () => false) };
 
   TestBed.configureTestingModule({
     providers: [
       ChatStore,
-      { provide: SessionStore, useValue: { isAuthenticated: signal(true) } },
+      { provide: SessionStore, useValue: session },
       { provide: AssistantApi, useValue: assistant },
       { provide: AkariWritesStore, useValue: akariWrites },
       { provide: AnnoncesStore, useValue: annonces },
@@ -91,6 +93,7 @@ function setup() {
     assistant,
     akariWrites,
     annonces,
+    session,
     setState: (next: WorkflowState) => (state = next),
   };
 }
@@ -678,6 +681,136 @@ describe('ChatStore : ce que le compte ne permet pas', () => {
     await tick();
     expect(store.quotaRefusal()).toBeNull();
     expect(store.draft()).toBe('');
+  });
+});
+
+describe('ChatStore : un refus qui date d’avant un changement de rôle', () => {
+  const NOW = new Date('2026-12-17T10:00:00.000Z');
+  const quotaExceeded = (details: AkariQuotaDetails) => new ApiError('AKARI_QUOTA_EXCEEDED', 403, 'Akari quota exceeded', [], { ...details });
+  const STANDARD: AkariQuotaDetails = { limit: 3, used: 3, window: 'total', resetsAt: null };
+  const PREMIUM: AkariQuotaDetails = { limit: 50, used: 50, window: 'month', resetsAt: '2027-01-01T00:00:00.000Z' };
+
+  async function opened() {
+    vi.setSystemTime(NOW);
+    const context = setup();
+    context.store.initWorkflow('semi');
+    await tick();
+    return context;
+  }
+
+  it('renouvelle la session une fois ; sans changement de rôle, le refus est dit et rien ne repart', async () => {
+    const { store, assistant, session } = await opened();
+    assistant.sendMessage.mockRejectedValue(quotaExceeded(STANDARD));
+
+    store.sendMessageToAi({ message: 'Et ensuite ?', objectiveId: 'semi' });
+    await tick();
+
+    expect(session.renewRoles).toHaveBeenCalledTimes(1);
+    expect(assistant.sendMessage).toHaveBeenCalledTimes(1);
+    expect(store.quotaRefusal()).toBe('Ton compte me permet 3 réponses, et je te les ai données.');
+    expect(store.draft()).toBe('Et ensuite ?');
+  });
+
+  it('le compte est passé premium : le message repart une fois et passe, sans que la personne ait rien vu', async () => {
+    const { store, assistant, session, annonces, setState } = await opened();
+    session.renewRoles.mockResolvedValueOnce(true);
+    assistant.sendMessage.mockRejectedValueOnce(quotaExceeded(STANDARD));
+    setState(processing('saving-message'));
+
+    store.sendMessageToAi({ message: 'Et ensuite ?', objectiveId: 'semi' });
+    await tick();
+
+    expect(assistant.sendMessage).toHaveBeenCalledTimes(2);
+    expect(assistant.sendMessage).toHaveBeenLastCalledWith('semi', 'Et ensuite ?');
+    expect(store.quotaRefusal()).toBeNull();
+    expect(annonces.annoncer).not.toHaveBeenCalled();
+    expect(annonces.signaler).not.toHaveBeenCalled();
+    // Le message est resté dans le fil, la zone de réponse vide : le tour suit son cours.
+    expect(store.messages().map((message) => message.content)).toEqual(['Et ensuite ?']);
+    expect(store.draft()).toBe('');
+    expect(store.isStreaming()).toBe(true);
+  });
+
+  it('pendant ce temps, le message reste affiché, en attente', async () => {
+    const { store, assistant, session } = await opened();
+    let renewed: (changed: boolean) => void = () => undefined;
+    session.renewRoles.mockReturnValueOnce(new Promise<boolean>((resolve) => (renewed = resolve)));
+    assistant.sendMessage.mockRejectedValueOnce(quotaExceeded(STANDARD));
+
+    store.sendMessageToAi({ message: 'Et ensuite ?', objectiveId: 'semi' });
+    await tick();
+    expect(store.messages().map((message) => message.content)).toEqual(['Et ensuite ?']);
+    expect(isTemporaryId(store.messages()[0].id)).toBe(true);
+    expect(store.isStreaming()).toBe(true);
+    expect(store.quotaRefusal()).toBeNull();
+
+    renewed(false);
+    await tick();
+    expect(store.messages()).toEqual([]);
+    expect(store.quotaRefusal()).not.toBeNull();
+  });
+
+  it('le nouveau rôle a aussi atteint sa limite : c’est le second refus qui est dit, et rien ne repart une troisième fois', async () => {
+    const { store, assistant, session } = await opened();
+    session.renewRoles.mockResolvedValueOnce(true);
+    assistant.sendMessage.mockRejectedValueOnce(quotaExceeded(STANDARD)).mockRejectedValueOnce(quotaExceeded(PREMIUM));
+
+    store.sendMessageToAi({ message: 'Et ensuite ?', objectiveId: 'semi' });
+    await tick();
+
+    expect(assistant.sendMessage).toHaveBeenCalledTimes(2);
+    expect(session.renewRoles).toHaveBeenCalledTimes(1);
+    expect(store.quotaRefusal()).toBe(akariQuotaPhrase(PREMIUM, NOW));
+    expect(store.quotaRefusal()).toContain('50 réponses par mois');
+    expect(store.draft()).toBe('Et ensuite ?');
+  });
+
+  it('aucun accès (FORBIDDEN) : la session est renouvelée aussi, un rôle a pu être donné', async () => {
+    const { store, assistant, session, setState } = await opened();
+    session.renewRoles.mockResolvedValueOnce(true);
+    assistant.sendMessage.mockRejectedValueOnce(new ApiError('FORBIDDEN', 403, 'Forbidden'));
+    setState(processing('saving-message'));
+
+    store.sendMessageToAi({ message: 'Bonjour', objectiveId: 'semi' });
+    await tick();
+
+    expect(assistant.sendMessage).toHaveBeenCalledTimes(2);
+    expect(store.quotaRefusal()).toBeNull();
+  });
+
+  it('un second envoi resté sans réponse garde le message en attente, comme tout envoi', async () => {
+    const { store, assistant, session, annonces, setState } = await opened();
+    session.renewRoles.mockResolvedValueOnce(true);
+    assistant.sendMessage
+      .mockRejectedValueOnce(quotaExceeded(STANDARD))
+      .mockRejectedValueOnce(new ApiError('NETWORK_ERROR', 0, 'Failed to fetch'));
+    // Le serveur a bien reçu le second envoi : le tour est en cours.
+    setState(processing('thinking'));
+
+    store.sendMessageToAi({ message: 'Et ensuite ?', objectiveId: 'semi' });
+    await tick();
+
+    expect(store.quotaRefusal()).toBeNull();
+    expect(annonces.annoncer).not.toHaveBeenCalled();
+    expect(annonces.signaler).not.toHaveBeenCalled();
+    expect(store.messages().map((message) => message.content)).toEqual(['Et ensuite ?']);
+    expect(isTemporaryId(store.messages()[0].id)).toBe(true);
+    expect(store.draft()).toBe('');
+    expect(store.isStreaming()).toBe(true);
+  });
+
+  it('un autre refus (tour déjà en cours, message trop long) ne renouvelle rien', async () => {
+    const { store, assistant, session } = await opened();
+    assistant.sendMessage.mockRejectedValueOnce(new ApiError('WORKFLOW_BUSY', 409, 'Workflow busy'));
+    store.sendMessageToAi({ message: 'Bonjour', objectiveId: 'semi' });
+    await tick();
+
+    assistant.sendMessage.mockRejectedValueOnce(new ApiError('VALIDATION_ERROR', 400, 'Invalid request'));
+    store.sendMessageToAi({ message: 'Bonjour', objectiveId: 'semi' });
+    await tick();
+
+    expect(session.renewRoles).not.toHaveBeenCalled();
+    expect(assistant.sendMessage).toHaveBeenCalledTimes(2);
   });
 });
 

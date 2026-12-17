@@ -565,7 +565,11 @@ describe('Akari : un message refusé, avec le vrai ChatStore', () => {
         { provide: ObjectiveStore, useValue: fakeObjectives() },
         {
           provide: SessionStore,
-          useValue: { currentUser: signal({ id: 'u1', name: 'Léa Martin', email: 'lea@exemple.fr' }), isAuthenticated: signal(true) },
+          useValue: {
+            currentUser: signal({ id: 'u1', name: 'Léa Martin', email: 'lea@exemple.fr' }),
+            isAuthenticated: signal(true),
+            renewRoles: vi.fn(async () => false),
+          },
         },
         { provide: AssistantApi, useValue: assistant },
         { provide: AkariWritesStore, useValue: { reloadAfterWrite: vi.fn() } },

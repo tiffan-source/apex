@@ -79,9 +79,18 @@
 }
 
 /* La personne, en bas de la navigation : un retrait de pas-3 à gauche et à
-   droite l'aligne sur le texte des entrées de navigation. */
+   droite l'aligne sur le texte des entrées de navigation. Sa rangée (initiale,
+   nom, réglages) peut passer à la ligne, pour le type du compte. */
 .person {
+  flex-wrap: wrap;
+  row-gap: var(--pas-1);
   padding-inline: var(--pas-3);
+}
+
+/* Le type du compte, sous le nom : une ligne à lui, sur toute la largeur. La
+   colonne du nom ne fait que 68px, « Compte standard » y serait coupé. */
+.account {
+  flex-basis: 100%;
 }
 
 /* Une page qui tient dans la fenêtre (la route le dit : data.fitsWindow, pour
