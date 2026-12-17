@@ -10,6 +10,7 @@ import { FAILURE_REPORTS, voiceIssues } from '../../chore/constants/messages.con
 import { AnnoncesStore } from '../../chore/stores/annonces.store';
 import { ObjectiveStore } from '../../chore/stores/objective.store';
 import { SessionStore, type UserViewModel } from '../../chore/stores/session.store';
+import type { ApiRole } from '../../chore/api/api.models';
 import { CHOSEN_SUFFIX, Shell, THEME_ANNOUNCEMENTS, THEME_CHOICES } from './shell';
 import { present } from '../../testing/present';
 
@@ -32,6 +33,7 @@ const objectiveStoreStub = { stub: 'ObjectiveStore simulé' };
 describe('Shell', () => {
   let announce: ReturnType<typeof vi.fn>;
   let currentUser: ReturnType<typeof signal<UserViewModel | null>>;
+  let roles: ReturnType<typeof signal<readonly ApiRole[]>>;
 
   beforeEach(() => {
     try {
@@ -42,6 +44,7 @@ describe('Shell', () => {
     document.documentElement.removeAttribute('data-theme');
     announce = vi.fn().mockResolvedValue(undefined);
     currentUser = signal<UserViewModel | null>(LEA);
+    roles = signal<readonly ApiRole[]>(['standard']);
 
     TestBed.configureTestingModule({
       providers: [
@@ -58,7 +61,7 @@ describe('Shell', () => {
             ],
           },
         ]),
-        { provide: SessionStore, useValue: { currentUser } },
+        { provide: SessionStore, useValue: { currentUser, roles } },
         { provide: LiveAnnouncer, useValue: { announce } },
       ],
     });
@@ -157,6 +160,69 @@ describe('Shell', () => {
       currentUser.set(null);
       const root = shellOf(await open());
       expect(present(root.querySelector<HTMLElement>('e-initiale'), "l'initiale").hidden).toBe(true);
+    });
+
+    const accountOf = (root: HTMLElement) => root.querySelector<HTMLElement>('.nav-bottom .person .repere');
+
+    it('écrit le type du compte sous le nom, en repère à l’encre douce, sur une ligne à lui', async () => {
+      const root = shellOf(await open());
+      const account = present(accountOf(root), 'le type du compte');
+      expect(account.textContent?.trim()).toBe('Compte standard');
+      expect(account.classList).toContain('ds-muted');
+      // Mesuré dans Chrome : dans la colonne du nom (68px), « Compte standard » (135px en repère) était coupé
+      // après « Compte ». Il vient après la rangée (initiale, nom, réglages) et passe à la ligne (.account).
+      const person = present(root.querySelector('.nav-bottom .person'), 'la personne');
+      expect(account.parentElement).toBe(person);
+      expect(person.lastElementChild).toBe(account);
+      expect(account.previousElementSibling?.matches('e-menu')).toBe(true);
+      expect(account.matches('.account.ds-truncate')).toBe(true);
+      // Le nom garde sa propre colonne : une adresse longue reste coupée.
+      const name = present(root.querySelector('.nav-bottom .detail.ds-truncate'), 'le nom');
+      expect(name.textContent?.trim()).toBe('Léa');
+      expect(present(name.parentElement, 'son conteneur').children).toHaveLength(1);
+    });
+
+    it.each<[ApiRole[], string]>([
+      [['standard', 'premium'], 'Compte premium'],
+      [['standard', 'admin'], 'Compte admin'],
+      [['premium'], 'Compte premium'],
+    ])('dit le rôle le plus étendu du compte : %j → « %s »', async (held, label) => {
+      roles.set(held);
+      const root = shellOf(await open());
+      expect(accountOf(root)?.textContent?.trim()).toBe(label);
+    });
+
+    it('suit la session : un passage premium se lit dès qu’elle est renouvelée', async () => {
+      const harness = await open();
+      const root = shellOf(harness);
+      expect(accountOf(root)?.textContent?.trim()).toBe('Compte standard');
+
+      roles.set(['standard', 'premium']);
+      harness.detectChanges();
+      expect(accountOf(root)?.textContent?.trim()).toBe('Compte premium');
+    });
+
+    it('n’écrit rien sans rôle connu (session gardée avant les rôles, rôles retirés)', async () => {
+      roles.set([]);
+      const root = shellOf(await open());
+      expect(accountOf(root)).toBeNull();
+      expect(present(root.querySelector('.nav-bottom'), 'le bas de la navigation').textContent).not.toContain('Compte');
+    });
+
+    it('ne ferme ni n’ouvre rien d’après le rôle : la navigation et les réglages sont les mêmes pour tous', async () => {
+      const harness = await open();
+      const entries = (held: ApiRole[]) => {
+        roles.set(held);
+        harness.detectChanges();
+        return {
+          links: [...shellOf(harness).querySelectorAll('ul a')].map((a) => a.textContent?.trim()),
+          settings: labels(menus(harness)[0].entrees()),
+        };
+      };
+      const admin = entries(['standard', 'admin']);
+      expect(admin.links).toEqual(['Objectifs']);
+      expect(entries(['standard'])).toEqual(admin);
+      expect(entries([])).toEqual(admin);
     });
   });
 

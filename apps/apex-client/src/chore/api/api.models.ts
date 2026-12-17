@@ -9,11 +9,25 @@
 
 // #region authentification
 
-/** La personne connectée. `name` : son nom d'affichage, à défaut son adresse e-mail. */
+/**
+ * Les rôles d'un compte (apex-brain, ADR 0008), du plus simple au plus étendu. Ils se cumulent : un compte
+ * premium garde `standard`. Le serveur les lit dans le jeton d'accès et reste seul juge de ce qu'un rôle ouvre
+ * (403 `FORBIDDEN` sur une route réservée) : le client ne s'en sert que pour l'affichage.
+ */
+export const API_ROLES = ['standard', 'premium', 'admin'] as const;
+export type ApiRole = (typeof API_ROLES)[number];
+
+/**
+ * La personne connectée, rendue par la connexion, la création de compte, le renouvellement de session et
+ * GET /v2/auth/me. `name` : son nom d'affichage, à défaut son adresse e-mail. `roles` : au moins `standard`
+ * pour tout compte ; vide si ses rôles lui ont été retirés (accès à rien). Un rôle donné ou retiré n'apparaît
+ * qu'au renouvellement suivant de la session (une heure au plus).
+ */
 export type ApiUser = {
   id: string;
   name: string;
   email: string;
+  roles: ApiRole[];
 };
 
 /** Les jetons d'une session ouverte. `expiresAt` : l'expiration du jeton d'accès (ISO 8601). */
@@ -222,6 +236,36 @@ export type WorkflowState = {
   lastRegisteredMessage: RegisteredMessage | null;
   /** La panne qui a interrompu le dernier tour ; elle disparaît au message suivant. */
   lastError: { code: string; step: string; at: string } | null;
+};
+
+/**
+ * Ce que l'API annonce en direct pour un objectif (GET …/assistant/events, un flux SSE ; apex-brain, ADR 0010) :
+ * - `connected` (posé par le client) : le flux est ouvert. `reconnected` : après une coupure ; ce que l'API a
+ *   annoncé entre-temps est perdu (le flux n'est pas rejoué), l'état est à relire.
+ * - `turn.succeeded` : Akari a répondu, sa réponse est écrite (`replyMessageId`) et l'état est à jour.
+ * Le flux ne porte ni l'état du workflow, ni les étapes d'un tour, ni une demande d'accord, ni une panne : ils se
+ * lisent par GET …/assistant, que le client interroge toujours pendant un tour.
+ */
+export type AssistantEvent =
+  | { type: 'connected'; reconnected: boolean }
+  | { type: 'turn.succeeded'; replyMessageId: string };
+
+/** La fenêtre d'une règle de quota d'Akari : depuis toujours, ou par jour ou par mois calendaire (en UTC). */
+export type AkariQuotaWindow = 'total' | 'day' | 'month';
+
+/**
+ * Le détail du refus `AKARI_QUOTA_EXCEEDED` (403 de POST …/assistant/messages ; apex-brain, ADR 0009) : la règle
+ * la plus généreuse des rôles de la personne, et ce qu'elle a déjà consommé. Seul compte un tour réussi, c'est-à-dire
+ * un message auquel Akari a répondu. Aucune route ne rend le quota restant : le client ne l'apprend qu'ici.
+ */
+export type AkariQuotaDetails = {
+  /** Le nombre de messages que la règle permet sur sa fenêtre. */
+  limit: number;
+  /** Ceux qui ont déjà eu leur réponse sur cette fenêtre. */
+  used: number;
+  window: AkariQuotaWindow;
+  /** Le début de la fenêtre suivante (ISO 8601, en UTC) ; null pour `total`, qui ne se relève pas. */
+  resetsAt: string | null;
 };
 
 // #endregion
