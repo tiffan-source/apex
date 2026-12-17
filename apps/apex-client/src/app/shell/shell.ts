@@ -31,6 +31,7 @@ import { AnnoncesStore } from '../../chore/stores/annonces.store';
 import { ObjectiveStore } from '../../chore/stores/objective.store';
 import { AkariWritesStore } from '../../chore/stores/akari-writes.store';
 import { SessionStore } from '../../chore/stores/session.store';
+import { accountLabel } from '../../chore/mapper/person.mapper';
 
 /** Les choix du menu « Réglages » (cahier, § 8). */
 export const THEME_CHOICES: readonly { readonly valeur: PreferenceTheme; readonly libelle: string }[] = [
@@ -53,7 +54,7 @@ export const THEME_ANNOUNCEMENTS: Readonly<Record<PreferenceTheme, string>> = {
 const PATHS_ONLY: Partial<IsActiveMatchOptions> = { queryParams: 'ignored', matrixParams: 'ignored', fragment: 'ignored' };
 
 /**
- * La coque d'Apex : la navigation (Objectifs ; en bas, la personne et ses réglages) et la page.
+ * La coque d'Apex : la navigation (Objectifs ; en bas, la personne, le type de son compte et ses réglages) et la page.
  * Elle affiche en haut du contenu ce qui n'a pas marché (AnnoncesStore.signaler), dans une note d'Akari.
  * ObjectiveStore est fourni ici : tous les écrans de la coque partagent les mêmes objectifs. AkariWritesStore
  * aussi : ce qu'Akari ajoute recharge ces objectifs, même après le départ de l'écran Akari.
@@ -123,6 +124,12 @@ export class Shell {
     const user = this.session.currentUser();
     return (user?.name ?? '').trim() || (user?.email ?? '').trim();
   });
+
+  /**
+   * Le type du compte (« Compte premium »), sous le nom : il dit ce que le compte permet auprès d'Akari, et se
+   * met à jour quand la session est renouvelée. Vide sans rôle connu : rien ne s'écrit.
+   */
+  protected readonly account = computed(() => accountLabel(this.session.roles()));
 
   /** Les entrées du menu « Réglages » ; celle qui est retenue porte une coche et « · choisi ». */
   protected readonly settings = computed<ElementMenu<PreferenceTheme>[]>(() => {

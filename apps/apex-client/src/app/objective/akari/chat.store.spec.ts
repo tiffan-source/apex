@@ -6,7 +6,7 @@ import { AkariWritesStore } from '../../../chore/stores/akari-writes.store';
 import { isTemporaryId } from '../../../chore/stores/utils/map-optimistique-id';
 import { AssistantApi } from '../../../chore/api/assistant.api';
 import { ApiError } from '../../../chore/api/api-error';
-import type { ToolCall, WorkflowActivity, WorkflowActivityStep, WorkflowState } from '../../../chore/api/api.models';
+import type { AkariQuotaDetails, ToolCall, WorkflowActivity, WorkflowActivityStep, WorkflowState } from '../../../chore/api/api.models';
 import { FAILURE_REPORTS, voiceIssues } from '../../../chore/constants/messages.constante';
 import { AKARI_STATUS } from './activity.mapper';
 import {
@@ -14,13 +14,18 @@ import {
   AKARI_REPLIED,
   AKARI_REPORTS,
   ChatStore,
+  LONGEST_TIMER_DELAY,
   akariFailureReport,
+  giveBackToDraft,
+  isAccountRefusal,
   sendFailureReport,
 } from './chat.store';
+import { AKARI_CLOSED, akariQuotaPhrase } from './quota.mapper';
 
 /*
  * La conversation avec Akari, API simulée : historique, envoi optimiste, interrogation de l'état toutes les
- * secondes, demande d'accord, écriture acceptée confiée à AkariWritesStore, pannes, annonces.
+ * secondes, demande d'accord, écriture acceptée confiée à AkariWritesStore, pannes, annonces, ce que le compte
+ * ne permet pas (quota, accès) et la zone de réponse.
  */
 
 const STAGE_CALL: ToolCall = { id: 'call-1', name: 'createSubObjective', arguments: { parentObjectiveId: 'semi', title: 'Portfolio' } };
@@ -70,11 +75,13 @@ function setup() {
   };
   const akariWrites = { reloadAfterWrite: vi.fn() };
   const annonces = { annoncer: vi.fn(), signaler: vi.fn(), retirer: vi.fn() };
+  // Les rôles du compte n'ont pas changé, sauf dans les tests qui le disent.
+  const session = { isAuthenticated: signal(true), renewRoles: vi.fn(async () => false) };
 
   TestBed.configureTestingModule({
     providers: [
       ChatStore,
-      { provide: SessionStore, useValue: { isAuthenticated: signal(true) } },
+      { provide: SessionStore, useValue: session },
       { provide: AssistantApi, useValue: assistant },
       { provide: AkariWritesStore, useValue: akariWrites },
       { provide: AnnoncesStore, useValue: annonces },
@@ -86,6 +93,7 @@ function setup() {
     assistant,
     akariWrites,
     annonces,
+    session,
     setState: (next: WorkflowState) => (state = next),
   };
 }
@@ -382,6 +390,8 @@ describe('ChatStore : le workflow', () => {
     // La conversation relue n'a que l'ancien « Salut. », déjà affiché : le nouveau n'est pas arrivé.
     expect(store.orderLatestMessages().map((m) => m.id)).toEqual(['m1', 'm2']);
     expect(annonces.signaler).toHaveBeenCalledWith(AKARI_REPORTS.notSent);
+    // Il revient dans la zone de réponse : la personne n'a pas à le réécrire.
+    expect(store.draft()).toBe('Salut.');
     expect(annonces.signaler).not.toHaveBeenCalledWith(AKARI_REPORTS.turnInterrupted);
     expect(store.isStreaming()).toBe(false);
     expect(store.canSendMessage()).toBe(true);
@@ -470,6 +480,8 @@ describe('ChatStore : le workflow', () => {
     expect(store.messages()).toEqual([]);
     expect(annonces.signaler.mock.calls).toEqual([[AKARI_REPORTS.messageTooLong]]);
     expect(store.canSendMessage()).toBe(true);
+    // Il revient dans la zone de réponse, à raccourcir.
+    expect(store.draft()).toBe('Un très long message');
   });
 
   it('un tour déjà en cours ailleurs : le message est retiré, la phrase le dit, et l’état réel est suivi', async () => {
@@ -512,6 +524,333 @@ describe('ChatStore : le workflow', () => {
     expect(annonces.signaler).toHaveBeenCalledWith(AKARI_REPORTS.turnInterrupted);
     expect(store.canSendMessage()).toBe(true);
     expect(store.messages().map((m) => m.id)).toEqual(['m9']);
+  });
+});
+
+describe('ChatStore : ce que le compte ne permet pas', () => {
+  /** Le refus arrive le jeudi 17 décembre 2026 à 10 h UTC. */
+  const NOW = new Date('2026-12-17T10:00:00.000Z');
+  const TOTAL: AkariQuotaDetails = { limit: 3, used: 3, window: 'total', resetsAt: null };
+  const DAILY: AkariQuotaDetails = { limit: 10, used: 10, window: 'day', resetsAt: '2026-12-18T00:00:00.000Z' };
+  const MONTHLY: AkariQuotaDetails = { limit: 50, used: 50, window: 'month', resetsAt: '2027-01-17T00:00:00.000Z' };
+  const quotaExceeded = (details: Record<string, unknown> | null) =>
+    new ApiError('AKARI_QUOTA_EXCEEDED', 403, 'Akari quota exceeded', [], details);
+
+  /** L'écran ouvert sur l'objectif, Akari prêt. */
+  async function opened() {
+    vi.setSystemTime(NOW);
+    const context = setup();
+    context.store.initWorkflow('semi');
+    await tick();
+    return context;
+  }
+
+  it('quota atteint : Akari le dit dans le fil avec sa limite, sans note de panne, et le message revient dans la zone de réponse', async () => {
+    const { store, assistant, annonces } = await opened();
+    assistant.sendMessage.mockRejectedValue(quotaExceeded(TOTAL));
+
+    store.sendMessageToAi({ message: 'Et ensuite ?', objectiveId: 'semi' });
+    await tick();
+
+    const phrase = 'Ton compte me permet 3 réponses, et je te les ai données.';
+    expect(store.quotaRefusal()).toBe(phrase);
+    // Le fil n'est pas lu à voix haute : la phrase est annoncée, sans la note des pannes.
+    expect(annonces.annoncer).toHaveBeenCalledWith(phrase);
+    expect(annonces.signaler).not.toHaveBeenCalled();
+    expect(store.messages()).toEqual([]);
+    expect(store.draft()).toBe('Et ensuite ?');
+    // La zone de réponse reste ouverte : le serveur est seul juge du prochain envoi.
+    expect(store.isStreaming()).toBe(false);
+    expect(store.canSendMessage()).toBe(true);
+  });
+
+  it('le refus d’un compte n’est pas une panne : rien n’est écrit dans la console, contrairement à un autre refus', async () => {
+    const { store, assistant } = await opened();
+    const written = vi.mocked(console.error);
+    written.mockClear();
+
+    assistant.sendMessage.mockRejectedValueOnce(quotaExceeded(TOTAL));
+    store.sendMessageToAi({ message: 'Et ensuite ?', objectiveId: 'semi' });
+    await tick();
+    assistant.sendMessage.mockRejectedValueOnce(new ApiError('FORBIDDEN', 403, 'Forbidden'));
+    store.sendMessageToAi({ message: 'Et ensuite ?', objectiveId: 'semi' });
+    await tick();
+    expect(written).not.toHaveBeenCalled();
+
+    const busy = new ApiError('WORKFLOW_BUSY', 409, 'Workflow busy');
+    assistant.sendMessage.mockRejectedValueOnce(busy);
+    store.sendMessageToAi({ message: 'Et ensuite ?', objectiveId: 'semi' });
+    await tick();
+    expect(written).toHaveBeenCalledWith(busy);
+  });
+
+  it('dit la fenêtre et le moment où le quota se relève', async () => {
+    const { store, assistant } = await opened();
+    assistant.sendMessage.mockRejectedValue(quotaExceeded(DAILY));
+
+    store.sendMessageToAi({ message: 'Encore une question', objectiveId: 'semi' });
+    await tick();
+
+    expect(store.quotaRefusal()).toBe(akariQuotaPhrase(DAILY, NOW));
+    expect(store.quotaRefusal()).toMatch(/^Ton compte me permet 10 réponses par jour, et je te les ai données\. Je te retrouve .+\.$/);
+  });
+
+  it('aucun accès (FORBIDDEN), ou un détail illisible : le compte ne permet pas de répondre, sans parler de connexion', async () => {
+    const { store, assistant, annonces } = await opened();
+    assistant.sendMessage.mockRejectedValueOnce(new ApiError('FORBIDDEN', 403, 'Forbidden'));
+    store.sendMessageToAi({ message: 'Bonjour', objectiveId: 'semi' });
+    await tick();
+    expect(store.quotaRefusal()).toBe(AKARI_CLOSED);
+    expect(annonces.signaler).not.toHaveBeenCalled();
+
+    assistant.sendMessage.mockRejectedValueOnce(quotaExceeded({ limit: 'trois' }));
+    store.sendMessageToAi({ message: 'Bonjour', objectiveId: 'semi' });
+    await tick();
+    expect(store.quotaRefusal()).toBe(AKARI_CLOSED);
+    expect(annonces.annoncer).toHaveBeenCalledTimes(2);
+  });
+
+  it('un message accepté retire la réplique : le compte permet de nouveau d’écrire', async () => {
+    const { store, assistant, setState } = await opened();
+    assistant.sendMessage.mockRejectedValueOnce(quotaExceeded(TOTAL));
+    store.sendMessageToAi({ message: 'Et ensuite ?', objectiveId: 'semi' });
+    await tick();
+    expect(store.quotaRefusal()).not.toBeNull();
+
+    // La règle a été relevée dans Firestore, ou le compte a changé de rôle : le même message passe.
+    setState(processing('saving-message'));
+    store.writeDraft('');
+    store.sendMessageToAi({ message: 'Et ensuite ?', objectiveId: 'semi' });
+    await tick();
+
+    expect(store.quotaRefusal()).toBeNull();
+    expect(store.isStreaming()).toBe(true);
+    expect(store.draft()).toBe('');
+  });
+
+  it('la réplique s’en va quand le quota se relève', async () => {
+    const { store, assistant } = await opened();
+    assistant.sendMessage.mockRejectedValue(quotaExceeded(DAILY));
+    store.sendMessageToAi({ message: 'Encore une question', objectiveId: 'semi' });
+    await tick();
+    expect(store.quotaRefusal()).not.toBeNull();
+
+    // Minuit UTC est dans 14 heures.
+    await tick(14 * 3600_000 - 1000);
+    expect(store.quotaRefusal()).not.toBeNull();
+    await tick(1000);
+    expect(store.quotaRefusal()).toBeNull();
+  });
+
+  it('un retour trop lointain pour un minuteur du navigateur ne retire pas la réplique tout de suite', async () => {
+    const { store, assistant } = await opened();
+    // Dans 30 jours : plus que les 2^31 - 1 ms qu'un minuteur sait attendre.
+    expect(new Date(MONTHLY.resetsAt as string).getTime() - NOW.getTime()).toBeGreaterThan(LONGEST_TIMER_DELAY);
+    assistant.sendMessage.mockRejectedValue(quotaExceeded(MONTHLY));
+    store.sendMessageToAi({ message: 'Encore une question', objectiveId: 'semi' });
+    await tick();
+
+    await tick(60_000);
+    expect(store.quotaRefusal()).toBe(akariQuotaPhrase(MONTHLY, NOW));
+  });
+
+  it('un nouveau refus remplace le précédent, et son minuteur', async () => {
+    const { store, assistant } = await opened();
+    assistant.sendMessage.mockRejectedValueOnce(quotaExceeded(DAILY));
+    store.sendMessageToAi({ message: 'Une question', objectiveId: 'semi' });
+    await tick();
+
+    // La règle est passée « au total » entre-temps : plus de retour à attendre.
+    assistant.sendMessage.mockRejectedValueOnce(quotaExceeded(TOTAL));
+    store.sendMessageToAi({ message: 'Une question', objectiveId: 'semi' });
+    await tick();
+    expect(store.quotaRefusal()).toBe('Ton compte me permet 3 réponses, et je te les ai données.');
+
+    await tick(15 * 3600_000);
+    expect(store.quotaRefusal()).toBe('Ton compte me permet 3 réponses, et je te les ai données.');
+  });
+
+  it('ouvrir un autre objectif repart sans réplique ni brouillon', async () => {
+    const { store, assistant } = await opened();
+    assistant.sendMessage.mockRejectedValue(quotaExceeded(DAILY));
+    store.sendMessageToAi({ message: 'Une question', objectiveId: 'semi' });
+    await tick();
+    expect(store.draft()).toBe('Une question');
+
+    store.initWorkflow('marathon');
+    await tick();
+    expect(store.quotaRefusal()).toBeNull();
+    expect(store.draft()).toBe('');
+  });
+});
+
+describe('ChatStore : un refus qui date d’avant un changement de rôle', () => {
+  const NOW = new Date('2026-12-17T10:00:00.000Z');
+  const quotaExceeded = (details: AkariQuotaDetails) => new ApiError('AKARI_QUOTA_EXCEEDED', 403, 'Akari quota exceeded', [], { ...details });
+  const STANDARD: AkariQuotaDetails = { limit: 3, used: 3, window: 'total', resetsAt: null };
+  const PREMIUM: AkariQuotaDetails = { limit: 50, used: 50, window: 'month', resetsAt: '2027-01-01T00:00:00.000Z' };
+
+  async function opened() {
+    vi.setSystemTime(NOW);
+    const context = setup();
+    context.store.initWorkflow('semi');
+    await tick();
+    return context;
+  }
+
+  it('renouvelle la session une fois ; sans changement de rôle, le refus est dit et rien ne repart', async () => {
+    const { store, assistant, session } = await opened();
+    assistant.sendMessage.mockRejectedValue(quotaExceeded(STANDARD));
+
+    store.sendMessageToAi({ message: 'Et ensuite ?', objectiveId: 'semi' });
+    await tick();
+
+    expect(session.renewRoles).toHaveBeenCalledTimes(1);
+    expect(assistant.sendMessage).toHaveBeenCalledTimes(1);
+    expect(store.quotaRefusal()).toBe('Ton compte me permet 3 réponses, et je te les ai données.');
+    expect(store.draft()).toBe('Et ensuite ?');
+  });
+
+  it('le compte est passé premium : le message repart une fois et passe, sans que la personne ait rien vu', async () => {
+    const { store, assistant, session, annonces, setState } = await opened();
+    session.renewRoles.mockResolvedValueOnce(true);
+    assistant.sendMessage.mockRejectedValueOnce(quotaExceeded(STANDARD));
+    setState(processing('saving-message'));
+
+    store.sendMessageToAi({ message: 'Et ensuite ?', objectiveId: 'semi' });
+    await tick();
+
+    expect(assistant.sendMessage).toHaveBeenCalledTimes(2);
+    expect(assistant.sendMessage).toHaveBeenLastCalledWith('semi', 'Et ensuite ?');
+    expect(store.quotaRefusal()).toBeNull();
+    expect(annonces.annoncer).not.toHaveBeenCalled();
+    expect(annonces.signaler).not.toHaveBeenCalled();
+    // Le message est resté dans le fil, la zone de réponse vide : le tour suit son cours.
+    expect(store.messages().map((message) => message.content)).toEqual(['Et ensuite ?']);
+    expect(store.draft()).toBe('');
+    expect(store.isStreaming()).toBe(true);
+  });
+
+  it('pendant ce temps, le message reste affiché, en attente', async () => {
+    const { store, assistant, session } = await opened();
+    let renewed: (changed: boolean) => void = () => undefined;
+    session.renewRoles.mockReturnValueOnce(new Promise<boolean>((resolve) => (renewed = resolve)));
+    assistant.sendMessage.mockRejectedValueOnce(quotaExceeded(STANDARD));
+
+    store.sendMessageToAi({ message: 'Et ensuite ?', objectiveId: 'semi' });
+    await tick();
+    expect(store.messages().map((message) => message.content)).toEqual(['Et ensuite ?']);
+    expect(isTemporaryId(store.messages()[0].id)).toBe(true);
+    expect(store.isStreaming()).toBe(true);
+    expect(store.quotaRefusal()).toBeNull();
+
+    renewed(false);
+    await tick();
+    expect(store.messages()).toEqual([]);
+    expect(store.quotaRefusal()).not.toBeNull();
+  });
+
+  it('le nouveau rôle a aussi atteint sa limite : c’est le second refus qui est dit, et rien ne repart une troisième fois', async () => {
+    const { store, assistant, session } = await opened();
+    session.renewRoles.mockResolvedValueOnce(true);
+    assistant.sendMessage.mockRejectedValueOnce(quotaExceeded(STANDARD)).mockRejectedValueOnce(quotaExceeded(PREMIUM));
+
+    store.sendMessageToAi({ message: 'Et ensuite ?', objectiveId: 'semi' });
+    await tick();
+
+    expect(assistant.sendMessage).toHaveBeenCalledTimes(2);
+    expect(session.renewRoles).toHaveBeenCalledTimes(1);
+    expect(store.quotaRefusal()).toBe(akariQuotaPhrase(PREMIUM, NOW));
+    expect(store.quotaRefusal()).toContain('50 réponses par mois');
+    expect(store.draft()).toBe('Et ensuite ?');
+  });
+
+  it('aucun accès (FORBIDDEN) : la session est renouvelée aussi, un rôle a pu être donné', async () => {
+    const { store, assistant, session, setState } = await opened();
+    session.renewRoles.mockResolvedValueOnce(true);
+    assistant.sendMessage.mockRejectedValueOnce(new ApiError('FORBIDDEN', 403, 'Forbidden'));
+    setState(processing('saving-message'));
+
+    store.sendMessageToAi({ message: 'Bonjour', objectiveId: 'semi' });
+    await tick();
+
+    expect(assistant.sendMessage).toHaveBeenCalledTimes(2);
+    expect(store.quotaRefusal()).toBeNull();
+  });
+
+  it('un second envoi resté sans réponse garde le message en attente, comme tout envoi', async () => {
+    const { store, assistant, session, annonces, setState } = await opened();
+    session.renewRoles.mockResolvedValueOnce(true);
+    assistant.sendMessage
+      .mockRejectedValueOnce(quotaExceeded(STANDARD))
+      .mockRejectedValueOnce(new ApiError('NETWORK_ERROR', 0, 'Failed to fetch'));
+    // Le serveur a bien reçu le second envoi : le tour est en cours.
+    setState(processing('thinking'));
+
+    store.sendMessageToAi({ message: 'Et ensuite ?', objectiveId: 'semi' });
+    await tick();
+
+    expect(store.quotaRefusal()).toBeNull();
+    expect(annonces.annoncer).not.toHaveBeenCalled();
+    expect(annonces.signaler).not.toHaveBeenCalled();
+    expect(store.messages().map((message) => message.content)).toEqual(['Et ensuite ?']);
+    expect(isTemporaryId(store.messages()[0].id)).toBe(true);
+    expect(store.draft()).toBe('');
+    expect(store.isStreaming()).toBe(true);
+  });
+
+  it('un autre refus (tour déjà en cours, message trop long) ne renouvelle rien', async () => {
+    const { store, assistant, session } = await opened();
+    assistant.sendMessage.mockRejectedValueOnce(new ApiError('WORKFLOW_BUSY', 409, 'Workflow busy'));
+    store.sendMessageToAi({ message: 'Bonjour', objectiveId: 'semi' });
+    await tick();
+
+    assistant.sendMessage.mockRejectedValueOnce(new ApiError('VALIDATION_ERROR', 400, 'Invalid request'));
+    store.sendMessageToAi({ message: 'Bonjour', objectiveId: 'semi' });
+    await tick();
+
+    expect(session.renewRoles).not.toHaveBeenCalled();
+    expect(assistant.sendMessage).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('ChatStore : la zone de réponse', () => {
+  it('garde ce que la personne écrit', () => {
+    const { store } = setup();
+    expect(store.draft()).toBe('');
+    store.writeDraft('On garde janvier libre ?');
+    expect(store.draft()).toBe('On garde janvier libre ?');
+  });
+
+  it('un message refusé revient devant ce que la personne a écrit entre-temps', async () => {
+    const { store, assistant, setState } = setup();
+    store.initWorkflow('semi');
+    await tick();
+    assistant.sendMessage.mockRejectedValue(new ApiError('WORKFLOW_BUSY', 409, 'Workflow busy'));
+    setState(processing('thinking'));
+
+    store.sendMessageToAi({ message: 'Bonjour', objectiveId: 'semi' });
+    // e-conversation a vidé la zone à l'envoi, et la personne a déjà repris.
+    store.writeDraft('Autre chose :');
+    await tick();
+
+    expect(store.draft()).toBe('Bonjour\nAutre chose :');
+  });
+
+  it('un message accepté ne revient pas', async () => {
+    const { store, setState } = setup();
+    store.initWorkflow('semi');
+    await tick();
+    setState(processing('saving-message'));
+    store.sendMessageToAi({ message: 'On commence ?', objectiveId: 'semi' });
+    await tick();
+    expect(store.draft()).toBe('');
+  });
+
+  it('giveBackToDraft : le texte rendu seul dans une zone vide, sinon devant ce qui y est écrit', () => {
+    expect(giveBackToDraft('', 'Bonjour')).toBe('Bonjour');
+    expect(giveBackToDraft('   ', 'Bonjour')).toBe('Bonjour');
+    expect(giveBackToDraft('Suite', 'Bonjour')).toBe('Bonjour\nSuite');
   });
 });
 
@@ -576,6 +915,16 @@ describe('sendFailureReport et akariFailureReport', () => {
     expect(sendFailureReport('UNAUTHENTICATED')).toBe(FAILURE_REPORTS.sessionEnded);
     expect(sendFailureReport('NETWORK_ERROR')).toBe(AKARI_REPORTS.startConversation);
     expect(sendFailureReport()).toBe(AKARI_REPORTS.startConversation);
+  });
+
+  it('un refus du compte n’est pas une panne : jamais « vérifie ta connexion »', () => {
+    expect(isAccountRefusal('AKARI_QUOTA_EXCEEDED')).toBe(true);
+    expect(isAccountRefusal('FORBIDDEN')).toBe(true);
+    expect(isAccountRefusal('WORKFLOW_BUSY')).toBe(false);
+    expect(isAccountRefusal()).toBe(false);
+    expect(sendFailureReport('AKARI_QUOTA_EXCEEDED')).toBe(AKARI_CLOSED);
+    expect(sendFailureReport('FORBIDDEN')).toBe(AKARI_CLOSED);
+    expect(AKARI_CLOSED).not.toMatch(/connexion/i);
   });
 
   it('une lecture refusée : la session terminée ou trop de requêtes, sinon la phrase de la lecture', () => {
