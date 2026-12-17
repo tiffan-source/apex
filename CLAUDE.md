@@ -25,6 +25,7 @@ Apex is a goal/objective-management app (objectives → stages/sub-objectives �
 - **Node ^22.22.3, ^24.15 or ≥ 26 is required** (Angular 22; Node 25 is not supported). `.nvmrc` pins Node 24.22.0: run `nvm use` first; the system Node in `/usr/local/bin` (24.8) is too old.
 - **The UI library is Empreinte** (`@empreinte-studio/angular` + `@empreinte-studio/tokens`, versioned together), published on **GitHub Packages**: `.npmrc` maps the `@empreinte-studio` scope to `npm.pkg.github.com` and reads `NODE_AUTH_TOKEN`, so `npm install` needs a GitHub token with `read:packages` exported as `NODE_AUTH_TOKEN`. Its peers `@angular/aria` and `@angular/cdk` follow Angular's version — align them with `nx migrate`, not by hand. PrimeNG is uninstalled (migration, `docs/features/migration-empreinte.md`): never bring it back.
 - TypeScript 6: `tsconfig.base.json` has no `baseUrl` and uses `moduleResolution: bundler` — import app files with relative paths, never `apps/...`. `tsconfck` (via `vite-tsconfig-paths`) has a TS 5-only optional peer, forced via `overrides` in `package.json`.
+- **CI** (`.github/workflows/ci.yml`) runs `npx nx run-many -t lint typecheck vite:test build` on every pull request and on `main`, with the Node version of `.nvmrc`. Its `npm ci` reads Empreinte from GitHub Packages with the repository secret `NODE_AUTH_TOKEN` (a GitHub token with `read:packages`): without that secret the install answers 401 and nothing is checked. No format check: the code base is not Prettier-formatted.
 
 ### Configuration
 
