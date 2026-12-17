@@ -2,40 +2,37 @@ name: CI
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   pull_request:
 
 permissions:
-  actions: read
   contents: read
+  # Pour lire @empreinte-studio/* avec le jeton du workflow, si ces paquets ouvrent un jour leur accès à ce dépôt.
+  packages: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  main:
+  verifier:
+    name: Lint, types, tests et build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          filter: tree:0
-          fetch-depth: 0
-
-      # This enables task distribution via Nx Cloud
-      # Run this command as early as possible, before dependencies are installed
-      # Learn more at https://nx.dev/docs/reference/nx-cloud-cli#npx-nxcloud-startcirun
-      - run: npx nx start-ci-run --distribute-on="3 linux-medium-js" --stop-agents-after="e2e"
-
-      # Cache node_modules
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: 'npm'
-
-      - run: npm ci
-      - run: npx playwright install --with-deps
-
-      # Prepend any command with "nx record --" to record its logs to Nx Cloud
-      - run: npx nx record -- npx nx format:check --base="remotes/origin/main"
-      - run: npx nx run-many -t lint test build typecheck e2e
-      # Nx Cloud recommends fixes for failures to help you get CI green faster. Learn more: https://nx.dev/docs/features/ci-features/self-healing-ci
-      - run: npx nx fix-ci
-        if: always()
+          node-version-file: .nvmrc
+          cache: npm
+      # Empreinte (@empreinte-studio/*) vient de GitHub Packages, dans une autre organisation : .npmrc lit
+      # NODE_AUTH_TOKEN. Le secret NODE_AUTH_TOKEN du dépôt porte un jeton GitHub avec read:packages ; sans lui,
+      # le jeton du workflow sert, ce qui ne suffit que si les paquets ouvrent leur accès à ce dépôt.
+      - name: Installer
+        run: npm ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN || secrets.GITHUB_TOKEN }}
+      # Les contrôles de CLAUDE.md, avant de rendre la main. Les tests unitaires sont sur la cible vite:test.
+      - name: Lint, types, tests unitaires et build
+        run: npx nx run-many -t lint typecheck vite:test build
+        env:
+          NX_NO_CLOUD: true
