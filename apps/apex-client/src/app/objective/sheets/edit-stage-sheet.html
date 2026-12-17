@@ -6,7 +6,7 @@
     <e-champ libelle="En quelques mots" facultatif>
       <textarea eSaisie tailleAuto [lignesMin]="2" [lignesMax]="6" [formField]="fields.description"></textarea>
     </e-champ>
-    <e-champ libelle="Pour quand" [facultatif]="dueDateOptional" aide="L'échéance de cette étape, même approximative.">
+    <e-champ libelle="Pour quand" facultatif [aide]="dueDateHelp">
       <input eSaisie type="date" [formField]="fields.dueDate" />
     </e-champ>
   </form>

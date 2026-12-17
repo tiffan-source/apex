@@ -9,7 +9,7 @@
     <e-champ libelle="Pourquoi ça compte pour toi" facultatif>
       <textarea eSaisie tailleAuto [lignesMin]="2" [lignesMax]="6" [formField]="fields.why"></textarea>
     </e-champ>
-    <e-champ libelle="Pour quand" [facultatif]="dueDateOptional" aide="Une date, même approximative. L'horizon se lit au mois.">
+    <e-champ libelle="Pour quand" facultatif [aide]="dueDateHelp">
       <input eSaisie type="date" [formField]="fields.dueDate" />
     </e-champ>
   </form>

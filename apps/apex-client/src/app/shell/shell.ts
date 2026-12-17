@@ -24,20 +24,28 @@ import { filter } from 'rxjs';
 import { EBouton } from '@empreinte-studio/angular/bouton';
 import { type PreferenceTheme, Theme } from '@empreinte-studio/angular/core';
 import { EInitiale } from '@empreinte-studio/angular/initiale';
-import { type ElementMenu, EMenu } from '@empreinte-studio/angular/menu';
+import { EMenu, type EntreeMenu } from '@empreinte-studio/angular/menu';
 import { ELienEvitement, ELienNav, EMarque } from '@empreinte-studio/angular/navigation';
 import { ENote, ENoteActions } from '@empreinte-studio/angular/note';
 import { AnnoncesStore } from '../../chore/stores/annonces.store';
 import { ObjectiveStore } from '../../chore/stores/objective.store';
 import { AkariWritesStore } from '../../chore/stores/akari-writes.store';
 import { SessionStore } from '../../chore/stores/session.store';
+import { accountLabel } from '../../chore/mapper/person.mapper';
 
-/** Les choix du menu « Réglages » (cahier, § 8). */
+/** Les choix de thème du menu « Réglages » (cahier, § 8). */
 export const THEME_CHOICES: readonly { readonly valeur: PreferenceTheme; readonly libelle: string }[] = [
   { valeur: 'jour', libelle: 'Thème Jour' },
   { valeur: 'nuit', libelle: 'Thème Nuit' },
   { valeur: 'systeme', libelle: "Comme l'appareil" },
 ];
+
+/** La dernière entrée du menu « Réglages », après un séparateur : quitter sa session. */
+export const LOGOUT = 'deconnexion';
+export const LOGOUT_LABEL = 'Me déconnecter';
+
+/** Ce que le menu « Réglages » rend : un thème, ou la déconnexion. */
+export type Setting = PreferenceTheme | typeof LOGOUT;
 
 /** Ce qui suit le libellé de l'entrée retenue, pour qu'elle se lise (e-menu ne marque pas son choix). */
 export const CHOSEN_SUFFIX = ' · choisi';
@@ -53,7 +61,7 @@ export const THEME_ANNOUNCEMENTS: Readonly<Record<PreferenceTheme, string>> = {
 const PATHS_ONLY: Partial<IsActiveMatchOptions> = { queryParams: 'ignored', matrixParams: 'ignored', fragment: 'ignored' };
 
 /**
- * La coque d'Apex : la navigation (Objectifs ; en bas, la personne et ses réglages) et la page.
+ * La coque d'Apex : la navigation (Objectifs ; en bas, la personne, le type de son compte et ses réglages) et la page.
  * Elle affiche en haut du contenu ce qui n'a pas marché (AnnoncesStore.signaler), dans une note d'Akari.
  * ObjectiveStore est fourni ici : tous les écrans de la coque partagent les mêmes objectifs. AkariWritesStore
  * aussi : ce qu'Akari ajoute recharge ces objectifs, même après le départ de l'écran Akari.
@@ -124,17 +132,44 @@ export class Shell {
     return (user?.name ?? '').trim() || (user?.email ?? '').trim();
   });
 
-  /** Les entrées du menu « Réglages » ; celle qui est retenue porte une coche et « · choisi ». */
-  protected readonly settings = computed<ElementMenu<PreferenceTheme>[]>(() => {
+  /**
+   * Le type du compte (« Compte premium »), sous le nom : il dit ce que le compte permet auprès d'Akari, et se
+   * met à jour quand la session est renouvelée. Vide sans rôle connu : rien ne s'écrit.
+   */
+  protected readonly account = computed(() => accountLabel(this.session.roles()));
+
+  /**
+   * Les entrées du menu « Réglages » : les thèmes (celui qui est retenu porte une coche et « · choisi »), puis,
+   * après un séparateur, « Me déconnecter ».
+   */
+  protected readonly settings = computed<EntreeMenu<Setting>[]>(() => {
     const chosen = this.theme.preference();
-    return THEME_CHOICES.map(({ valeur, libelle }) =>
-      valeur === chosen ? { valeur, libelle: libelle + CHOSEN_SUFFIX, icone: 'coche' } : { valeur, libelle },
-    );
+    return [
+      ...THEME_CHOICES.map(({ valeur, libelle }) =>
+        valeur === chosen ? { valeur, libelle: libelle + CHOSEN_SUFFIX, icone: 'coche' } : { valeur, libelle },
+      ),
+      { separateur: true },
+      { valeur: LOGOUT, libelle: LOGOUT_LABEL },
+    ];
   });
 
-  protected chooseTheme(preference: PreferenceTheme): void {
+  /** Un choix dans « Réglages » : un thème, ou la déconnexion. */
+  protected choose(setting: Setting): void {
+    if (setting === LOGOUT) this.logOut();
+    else this.chooseTheme(setting);
+  }
+
+  private chooseTheme(preference: PreferenceTheme): void {
     this.theme.definir(preference);
     this.annonces.annoncer(THEME_ANNOUNCEMENTS[preference]);
+  }
+
+  /**
+   * « Me déconnecter » : SessionStore ferme la session du serveur puis celle du navigateur ; la personne retourne
+   * alors à la connexion (provideSessionEndRedirect), et la coque part avec ses objectifs.
+   */
+  private logOut(): void {
+    void this.session.logout();
   }
 
   /**

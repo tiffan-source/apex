@@ -30,13 +30,18 @@
         <div class="ds-grid ds-grow">
           <span class="detail ds-truncate">{{ identity() }}</span>
         </div>
-        <e-menu libelle="Réglages" icone="reglages" [entrees]="settings()" (choix)="chooseTheme($event)" />
+        <e-menu libelle="Réglages" icone="reglages" [entrees]="settings()" (choix)="choose($event)" />
+        <!-- Le type du compte (ses rôles viennent de l'API), sous le nom : il passe à la ligne et prend toute la
+             largeur (shell.css). Dans la colonne du nom, il serait coupé. -->
+        @if (account(); as type) {
+          <span class="repere ds-muted ds-truncate account">{{ type }}</span>
+        }
       </div>
     </div>
 
     <!-- Sous 760px, le bas de la navigation disparaît : les réglages restent accessibles ici. -->
     <div class="ds-show-mobile ds-push-right">
-      <e-menu libelle="Réglages" icone="reglages" [entrees]="settings()" (choix)="chooseTheme($event)" />
+      <e-menu libelle="Réglages" icone="reglages" [entrees]="settings()" (choix)="choose($event)" />
     </div>
   </nav>
 

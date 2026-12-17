@@ -23,4 +23,13 @@ export class AuthApi {
   login(credentials: Credentials): Promise<SignedInResponse> {
     return request(this.http.post<SignedInResponse>(`${this.url}/login`, credentials));
   }
+
+  /**
+   * POST /v2/auth/logout (204) : ferme la session du serveur, dont le jeton de renouvellement ne vaut plus. Elle
+   * part avec le jeton d'accès de la personne (authInterceptor) ; la session du navigateur, c'est SessionStore
+   * qui la ferme.
+   */
+  logout(): Promise<void> {
+    return request(this.http.post<void>(`${this.url}/logout`, null));
+  }
 }

@@ -91,7 +91,10 @@ export class ObjectivesApi {
     return request(this.http.patch<TaskEntity>(`${this.task(taskId)}/reprioritize`, { importance, urgency }));
   }
 
-  /** PATCH /v2/tasks/{taskId}/move (moveTask) : vers une autre étape, un objectif, un ancêtre. */
+  /**
+   * PATCH /v2/tasks/{taskId}/move (moveTask) : vers l'objectif du pas ou l'une de ses étapes, jamais hors de son
+   * arbre (404 `OBJECTIVE_NOT_FOUND`, comme pour une destination qui n'existe plus).
+   */
   moveTask(taskId: string, objectiveId: string): Promise<TaskEntity> {
     return request(this.http.patch<TaskEntity>(`${this.task(taskId)}/move`, { objectiveId }));
   }

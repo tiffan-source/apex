@@ -5,7 +5,8 @@ import { ObjectiveStore } from '../../../chore/stores/objective.store';
 import { voiceIssues } from '../../../chore/constants/messages.constante';
 import {
   EditStageSheet,
-  STAGE_DUE_DATE_KEPT,
+  STAGE_DUE_DATE_HELP,
+  STAGE_DUE_DATE_REMOVAL_HELP,
   STAGE_TITLE_TO_SAVE_REQUIRED,
   type EditStageSheetData,
 } from './edit-stage-sheet';
@@ -56,6 +57,13 @@ describe('EditStageSheet', () => {
     await fixture.whenStable();
     fixture.detectChanges();
   };
+  /** Une date commencée et pas finie : le navigateur rend un champ vide, et le signale (validity.badInput). */
+  const leaveIncomplete = (index: number) => {
+    const control = controls()[index];
+    Object.defineProperty(control, 'validity', { configurable: true, value: { badInput: true } });
+    fill(index, '');
+  };
+  const dueDateField = () => element.querySelectorAll<HTMLElement>('.e-champ')[2];
 
   it("préremplit le nom de l'étape, sa description et son échéance", () => {
     expect(element.querySelector('.e-feuille__titre')?.textContent?.trim()).toBe("Modifier l'étape");
@@ -85,6 +93,14 @@ describe('EditStageSheet', () => {
     expect(ref.close).toHaveBeenCalled();
   });
 
+  it("sans échéance : l'aide n'explique pas comment la retirer, et un autre changement la laisse comme elle est", async () => {
+    expect(dueDateField().textContent).toContain(STAGE_DUE_DATE_HELP);
+    expect(dueDateField().textContent).not.toContain(STAGE_DUE_DATE_REMOVAL_HELP);
+    fill(0, 'Endurance fondamentale');
+    await submit();
+    expect(store.editObjective.mock.calls[0][0].dueDate).toBeUndefined();
+  });
+
   describe('une étape qui a une description et une échéance', () => {
     beforeEach(() => {
       TestBed.resetTestingModule();
@@ -100,17 +116,38 @@ describe('EditStageSheet', () => {
         id: 'stage-1',
         title: 'Programme',
         description: '',
-        dueDate: expect.any(Date),
+        // L'échéance n'a pas été touchée : elle reste telle quelle, aucune commande ne part pour elle.
+        dueDate: undefined,
       });
+      expect(store.editObjective.mock.calls[0][0].dueDate).toBeUndefined();
     });
 
-    it("ne laisse pas retirer l'échéance, que le store ne sait pas encore effacer, et dit quoi faire", async () => {
-      expect(element.querySelectorAll('.e-champ__libelle')[2].textContent).not.toContain('facultatif');
+    it("retire l'échéance quand son champ est vidé", async () => {
+      // L'échéance est facultative, et l'aide dit comment la retirer.
+      expect(element.querySelectorAll('.e-champ__libelle')[2].textContent).toContain('facultatif');
+      expect(dueDateField().textContent).toContain(STAGE_DUE_DATE_REMOVAL_HELP);
+
       fill(2, '');
+      await submit();
+      expect(store.editObjective).toHaveBeenCalledTimes(1);
+      expect(store.editObjective.mock.calls[0][0]).toEqual({ id: 'stage-1', title: 'Programme', description: 'Trois sorties.', dueDate: null });
+      expect(store.editObjective.mock.calls[0][0].dueDate).toBeNull();
+      expect(ref.close).toHaveBeenCalled();
+    });
+
+    it("une date laissée incomplète n'est pas une échéance retirée : la feuille le dit et n'enregistre rien", async () => {
+      leaveIncomplete(2);
       await submit();
       expect(store.editObjective).not.toHaveBeenCalled();
       expect(ref.close).not.toHaveBeenCalled();
-      expect(element.textContent).toContain(STAGE_DUE_DATE_KEPT);
+      expect(dueDateField().textContent).toContain("Cette valeur n'est pas lisible. Vérifie ce que tu as écrit.");
+    });
+
+    it('change la date', async () => {
+      fill(2, '2027-01-15');
+      await submit();
+      const input = store.editObjective.mock.calls[0][0];
+      expect([input.dueDate.getFullYear(), input.dueDate.getMonth(), input.dueDate.getDate()]).toEqual([2027, 0, 15]);
     });
   });
 
@@ -130,7 +167,7 @@ describe('EditStageSheet', () => {
 
   it("n'a pas de sceau et parle dans la voix d'Empreinte", () => {
     expect(element.querySelectorAll('.e-btn--sceau')).toHaveLength(0);
-    for (const value of [element.textContent ?? '', STAGE_TITLE_TO_SAVE_REQUIRED, STAGE_DUE_DATE_KEPT]) {
+    for (const value of [element.textContent ?? '', STAGE_TITLE_TO_SAVE_REQUIRED, STAGE_DUE_DATE_HELP, STAGE_DUE_DATE_REMOVAL_HELP]) {
       expect(motsAEviter(value)).toEqual([]);
       expect(voiceIssues(value)).toEqual([]);
     }

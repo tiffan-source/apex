@@ -4,17 +4,18 @@ import { TestBed } from '@angular/core/testing';
 import { firstValueFrom } from 'rxjs';
 import { API_URL } from './api.config';
 import { NETWORK_ERROR, UNKNOWN_ERROR } from './api-error';
-import { ApiSession, REFRESH_MARGIN_MS, SESSION_STORAGE_KEY, type StoredSession } from './api-session';
+import { ApiSession, REFRESH_MARGIN_MS, SESSION_STORAGE_KEY, type StoredSession, knownRoles } from './api-session';
+import type { ApiUser } from './api.models';
 import { authInterceptor } from './auth.interceptor';
 
 /*
  * La session auprès de l'API et l'intercepteur qui envoie son jeton : en-tête Bearer vers l'API seulement,
  * renouvellement avant l'expiration ou sur un 401, session fermée quand le renouvellement est refusé,
- * gardée pendant une panne, partagée entre les onglets.
+ * gardée pendant une panne, partagée entre les onglets ; les rôles de la personne, tels que l'API les rend.
  */
 
 const API = 'https://api.test';
-const user = { id: 'u1', name: 'Léa', email: 'lea@exemple.com' };
+const user: ApiUser = { id: 'u1', name: 'Léa', email: 'lea@exemple.com', roles: ['standard'] };
 
 const inMinutes = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
 
@@ -25,7 +26,7 @@ const session = (accessToken: string, refreshToken: string, expiresAt = inMinute
 
 /** Une autre personne, connectée dans un autre onglet. */
 const otherPerson: StoredSession = {
-  user: { id: 'u2', name: 'Noé', email: 'noe@exemple.com' },
+  user: { id: 'u2', name: 'Noé', email: 'noe@exemple.com', roles: ['standard'] },
   session: { accessToken: 'b1', refreshToken: 'q1', expiresAt: inMinutes(60) },
 };
 
@@ -100,6 +101,66 @@ describe('ApiSession', () => {
   });
 });
 
+describe('ApiSession : les rôles de la personne', () => {
+  it('garde les rôles que l’API rend, dans la session et dans le navigateur', () => {
+    const { apiSession } = setup(null);
+    apiSession.open({ ...session('a1', 'r1'), user: { ...user, roles: ['standard', 'premium'] } });
+    expect(apiSession.current()?.user.roles).toEqual(['standard', 'premium']);
+    expect(stored()?.user.roles).toEqual(['standard', 'premium']);
+  });
+
+  it('ignore un rôle que ce client ne connaît pas, et ne garde chaque rôle qu’une fois', () => {
+    const { apiSession } = setup(null);
+    const roles = ['premium', 'beta', 'standard', 'premium', 7] as unknown as ApiUser['roles'];
+    apiSession.open({ ...session('a1', 'r1'), user: { ...user, roles } });
+    expect(apiSession.current()?.user.roles).toEqual(['standard', 'premium']);
+    expect(stored()?.user.roles).toEqual(['standard', 'premium']);
+  });
+
+  it('une session gardée avant que l’API ne rende les rôles reste ouverte, sans rôle', () => {
+    const legacy = { user: { id: 'u1', name: 'Léa', email: 'lea@exemple.com' }, session: session('a1', 'r1').session };
+    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(legacy));
+    const { apiSession } = setup(null);
+    expect(apiSession.current()?.user).toEqual({ id: 'u1', name: 'Léa', email: 'lea@exemple.com', roles: [] });
+    expect(apiSession.current()?.session.accessToken).toBe('a1');
+  });
+
+  it('une session gardée avec des rôles illisibles n’en a aucun', () => {
+    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({ ...session('a1', 'r1'), user: { ...user, roles: 'admin' } }));
+    const { apiSession } = setup(null);
+    expect(apiSession.current()?.user.roles).toEqual([]);
+  });
+
+  it('le renouvellement rend les rôles du moment : un rôle donné depuis apparaît alors', async () => {
+    const legacy = { user: { id: 'u1', name: 'Léa', email: 'lea@exemple.com' }, session: session('a1', 'r1').session };
+    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(legacy));
+    const { httpMock, apiSession } = setup(null);
+
+    const renewed = apiSession.refresh();
+    await settle();
+    httpMock.expectOne(`${API}/v2/auth/refresh`).flush({ ...session('a2', 'r2'), user: { ...user, roles: ['standard', 'premium'] } });
+    expect(await renewed).toEqual({ renewed: true });
+    expect(apiSession.current()?.user.roles).toEqual(['standard', 'premium']);
+    expect(stored()?.user.roles).toEqual(['standard', 'premium']);
+  });
+
+  it('un autre onglet apporte les rôles de sa session', () => {
+    const { apiSession } = setup(session('a1', 'r1'));
+    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({ ...session('a2', 'r2'), user: { ...user, roles: ['standard', 'admin'] } }));
+    window.dispatchEvent(new StorageEvent('storage', { key: SESSION_STORAGE_KEY }));
+    expect(apiSession.current()?.user.roles).toEqual(['standard', 'admin']);
+  });
+
+  it('knownRoles : les rôles connus, du plus simple au plus étendu ; rien pour ce qui n’est pas une liste', () => {
+    expect(knownRoles(['admin', 'standard'])).toEqual(['standard', 'admin']);
+    expect(knownRoles([])).toEqual([]);
+    expect(knownRoles(undefined)).toEqual([]);
+    expect(knownRoles(null)).toEqual([]);
+    expect(knownRoles('premium')).toEqual([]);
+    expect(knownRoles({ 0: 'premium' })).toEqual([]);
+  });
+});
+
 describe('authInterceptor', () => {
   it('envoie le jeton de la personne à l’API', async () => {
     const { http, httpMock } = setup(session('a1', 'r1'));
@@ -124,6 +185,25 @@ describe('authInterceptor', () => {
       expect(request.request.headers.has('Authorization'), url).toBe(false);
       request.flush({});
     }
+  });
+
+  it('la déconnexion part avec le jeton, renouvelé d’abord s’il expire : c’est lui que le serveur ferme', async () => {
+    const fresh = setup(session('a1', 'r1'));
+    void firstValueFrom(fresh.http.post(`${API}/v2/auth/logout`, null));
+    await settle();
+    const direct = fresh.httpMock.expectOne(`${API}/v2/auth/logout`);
+    expect(direct.request.headers.get('Authorization')).toBe('Bearer a1');
+    direct.flush(null, { status: 204, statusText: 'No Content' });
+    fresh.httpMock.verify();
+    TestBed.resetTestingModule();
+    localStorage.clear();
+
+    const expiring = setup(session('a1', 'r1', new Date(Date.now() + REFRESH_MARGIN_MS / 2).toISOString()));
+    void firstValueFrom(expiring.http.post(`${API}/v2/auth/logout`, null));
+    await settle();
+    expiring.httpMock.expectOne(`${API}/v2/auth/refresh`).flush(session('a2', 'r2'));
+    await settle();
+    expect(expiring.httpMock.expectOne(`${API}/v2/auth/logout`).request.headers.get('Authorization')).toBe('Bearer a2');
   });
 
   it('sans session, la requête part sans jeton', async () => {

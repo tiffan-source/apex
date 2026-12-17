@@ -1,5 +1,5 @@
 import { formatHorizon } from './objective-view.mapper';
-import { fromDateInputValue, toDateInputValue } from './date-input.mapper';
+import { dueDateChange, fromDateInputValue, toDateInputValue } from './date-input.mapper';
 
 /*
  * Ces tests valent dans tous les fuseaux. Ils ont aussi été lancés avec TZ=America/Montreal et TZ=Asia/Tokyo.
@@ -42,5 +42,34 @@ describe('date-input.mapper', () => {
     expect(toDateInputValue('')).toBe('');
     expect(toDateInputValue(undefined)).toBe('');
     expect(toDateInputValue('pas une date')).toBe('');
+  });
+});
+
+describe('dueDateChange : ce qu’une feuille demande pour une échéance', () => {
+  it('rien (undefined) quand le champ n’a pas changé : l’échéance reste telle quelle', () => {
+    expect(dueDateChange('2027-05-15', '2027-05-15')).toBeUndefined();
+    expect(dueDateChange('', '')).toBeUndefined();
+    expect(dueDateChange(' 2027-05-15 ', '2027-05-15')).toBeUndefined();
+    expect(dueDateChange(null, '')).toBeUndefined();
+    expect(dueDateChange(undefined, '')).toBeUndefined();
+  });
+
+  it('le retrait (null) quand le champ a été vidé', () => {
+    expect(dueDateChange('', '2027-05-15')).toBeNull();
+    expect(dueDateChange('   ', '2027-05-15')).toBeNull();
+    expect(dueDateChange(null, '2027-05-15')).toBeNull();
+  });
+
+  it('la date choisie, à minuit en heure locale', () => {
+    const chosen = dueDateChange('2027-06-01', '2027-05-15');
+    expect(chosen).toBeInstanceOf(Date);
+    expect([chosen?.getFullYear(), chosen?.getMonth(), chosen?.getDate(), chosen?.getHours()]).toEqual([2027, 5, 1, 0]);
+    const first = dueDateChange('2027-06-01', '');
+    expect([first?.getFullYear(), first?.getMonth(), first?.getDate()]).toEqual([2027, 5, 1]);
+  });
+
+  it('une valeur illisible ne retire rien : l’échéance reste telle quelle', () => {
+    expect(dueDateChange('2027-02-31', '2027-05-15')).toBeUndefined();
+    expect(dueDateChange('bientôt', '2027-05-15')).toBeUndefined();
   });
 });

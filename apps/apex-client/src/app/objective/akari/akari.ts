@@ -46,8 +46,8 @@ export type AkariInvitation = {
 
 /**
  * Une réplique du fil d'Akari : un message de la conversation, ce qu'Akari a déjà fait pendant ce tour,
- * son invitation ou sa demande d'accord. Un message est rendu en Markdown assaini ; les phrases de l'écran
- * restent du texte.
+ * son invitation, sa demande d'accord, ou ce que le compte ne lui permet pas. Un message est rendu en Markdown
+ * assaini ; les phrases de l'écran restent du texte.
  */
 export type AkariReply = Replique & {
   readonly markdown: boolean;
@@ -61,6 +61,7 @@ export type AkariReply = Replique & {
 const STACKED_LAYOUT = '(max-width: 1100px)';
 
 /** Les répliques que l'écran ajoute après les messages, et les boutons de la demande d'accord. */
+export const QUOTA_REPLY_ID = 'akari-quota';
 export const INVITATION_REPLY_ID = 'akari-invitation';
 export const JOURNAL_REPLY_ID = 'akari-journal';
 export const PERMISSION_REPLY_ID = 'akari-demande';
@@ -142,6 +143,8 @@ export class Akari {
 
   /** La conversation d'Empreinte, amenée à l'écran à l'ouverture quand elle suit l'en-tête (une seule colonne). */
   private readonly conversation = viewChild(EConversation, { read: ElementRef });
+  /** Le composant lui-même : sa zone de réponse reprend ce que ChatStore y remet (un message refusé). */
+  private readonly composer = viewChild(EConversation);
 
   /** Un objectif racine connu : une étape n'a pas de conversation à elle. */
   private readonly known = computed(() => this.objectives.objectiveOptions().some((option) => option.valeur === this.id()));
@@ -218,10 +221,11 @@ export class Akari {
   /**
    * L'invitation d'Akari en fin de conversation, quand il est prêt à écouter :
    * des pas pour l'étape demandée (?etape), sinon des étapes si la conversation est vide.
+   * Il n'invite pas à ce que le compte ne lui permet pas : sa réplique sur le quota prend la place.
    */
   protected readonly invitation = computed<AkariInvitation | null>(() => {
     const detail = this.detail();
-    if (!detail || !this.ready() || this.spoke()) return null;
+    if (!detail || !this.ready() || this.spoke() || this.chat.quotaRefusal()) return null;
     const stage = this.stage();
     if (stage) return stageInvitation(stageName(stage.title));
     return this.chat.messages().length === 0 ? objectiveInvitation(detail.objective.title) : null;
@@ -250,9 +254,10 @@ export class Akari {
   });
 
   /**
-   * Le fil : les messages de la conversation, puis l'invitation d'Akari, le journal du tour en cours et sa
-   * demande d'accord, avec leurs boutons. Le message que la personne vient d'envoyer garde son id temporaire
-   * jusqu'à son enregistrement : il s'écrit en encre douce jusque-là.
+   * Le fil : les messages de la conversation, puis ce que le compte ne permet pas à Akari (quota atteint, aucun
+   * accès), son invitation, le journal du tour en cours et sa demande d'accord, avec leurs boutons. Le message
+   * que la personne vient d'envoyer garde son id temporaire jusqu'à son enregistrement : il s'écrit en encre
+   * douce jusque-là.
    */
   protected readonly replies = computed<AkariReply[]>(() => {
     const replies: AkariReply[] = this.chat.orderLatestMessages().map((message) => ({
@@ -262,6 +267,12 @@ export class Akari {
       markdown: true,
       enAttente: isTemporaryId(message.id),
     }));
+    // Sans bouton : rien, dans l'application, ne change ce que le compte permet. La zone de réponse reste
+    // ouverte (le message refusé y est revenu) : le serveur est seul juge du prochain envoi.
+    const quotaRefusal = this.chat.quotaRefusal();
+    if (quotaRefusal) {
+      replies.push({ id: QUOTA_REPLY_ID, auteur: 'assistant', texte: quotaRefusal, markdown: false });
+    }
     const invitation = this.invitation();
     if (invitation) {
       replies.push({
@@ -314,6 +325,17 @@ export class Akari {
         this.chat.loadChatHistory({ objectifId: id });
         this.chat.initWorkflow(id);
       });
+    });
+
+    // Ce que la personne écrit vit dans ChatStore (brouillonChange), qui y remet un message refusé : la zone de
+    // réponse le reprend ici. Une liaison de gabarit ([brouillon]) n'y suffirait pas : elle compare au texte du
+    // dernier rendu, et ne verrait pas un message rendu avant que l'écran se soit redessiné (la zone vidée par
+    // l'envoi, puis le même texte qu'avant). Lire le brouillon du composant relance l'effet à chaque changement.
+    effect(() => {
+      const composer = this.composer();
+      if (!composer) return;
+      const draft = this.chat.draft();
+      if (composer.brouillon() !== draft) untracked(() => composer.brouillon.set(draft));
     });
 
     // La demande d'accord arrive dans le fil, qui ne se lit pas à voix haute : sa phrase est dite une fois (la

@@ -26,6 +26,18 @@ export function fromDateInputValue(value: string | null | undefined): Date | und
   return date;
 }
 
+/**
+ * Ce qu'une feuille « Modifier » demande pour une échéance, d'après son champ date : `undefined` si le champ
+ * n'a pas changé (l'échéance reste telle quelle), `null` s'il a été vidé (l'échéance est retirée), sinon la
+ * date choisie. Une valeur illisible ne change rien non plus : un champ date n'en rend pas, et une date
+ * incomplète arrête la feuille avant (le navigateur la signale, Signal Forms la refuse).
+ */
+export function dueDateChange(value: string | null | undefined, initial: string): Date | null | undefined {
+  const written = value?.trim() ?? '';
+  if (written === initial) return undefined;
+  return written === '' ? null : fromDateInputValue(written);
+}
+
 /** Une échéance (ISO ou Date) en valeur de champ date « AAAA-MM-JJ », en heure locale ; vide sans échéance. */
 export function toDateInputValue(dueDate: string | Date | null | undefined): string {
   if (!dueDate) return '';

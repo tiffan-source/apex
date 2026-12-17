@@ -18,7 +18,9 @@
     <div class="ds-panels ds-cols-7-6 panels">
       <!-- La conversation d'Empreinte : le fil (qui défile seul et suit ses dernières répliques), ce que fait
            Akari, la zone de réponse. Les messages sont rendus en Markdown assaini ; l'invitation et la demande
-           d'accord sont des répliques avec leurs boutons ; le journal du tour en cours, une réplique sans bouton. -->
+           d'accord sont des répliques avec leurs boutons ; le journal du tour en cours et ce que le compte ne
+           permet pas, des répliques sans bouton. Ce qui est écrit va à ChatStore, qui y remet un message refusé :
+           akari.ts le rend à la zone de réponse. -->
       <e-conversation
         class="conversation"
         libelle="Conversation avec Akari"
@@ -28,6 +30,7 @@
         [statut]="status()"
         [pret]="ready()"
         [personne]="personName()"
+        (brouillonChange)="chat.writeDraft($event)"
         (envoyer)="say($event)"
         (action)="act($event)"
       >

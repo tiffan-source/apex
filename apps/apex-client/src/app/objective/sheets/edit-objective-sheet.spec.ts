@@ -6,7 +6,8 @@ import { ObjectiveStore } from '../../../chore/stores/objective.store';
 import { voiceIssues } from '../../../chore/constants/messages.constante';
 import {
   EditObjectiveSheet,
-  OBJECTIVE_HORIZON_KEPT,
+  OBJECTIVE_HORIZON_HELP,
+  OBJECTIVE_HORIZON_REMOVAL_HELP,
   OBJECTIVE_TITLE_REQUIRED,
   type EditObjectiveSheetData,
 } from './edit-objective-sheet';
@@ -30,14 +31,14 @@ describe('EditObjectiveSheet', () => {
   let allSaved: ReturnType<typeof signal<boolean>>;
   let ref: { close: ReturnType<typeof vi.fn> };
 
-  beforeEach(async () => {
+  async function render(data: EditObjectiveSheetData) {
     allSaved = signal(true);
     store = { editObjective: vi.fn(), objectiveDetail: () => ({ objective: { allSaved: allSaved() } }) };
     ref = { close: vi.fn() };
     TestBed.configureTestingModule({
       imports: [EditObjectiveSheet],
       providers: [
-        { provide: DIALOG_DATA, useValue: DATA },
+        { provide: DIALOG_DATA, useValue: data },
         { provide: DialogRef, useValue: ref },
         { provide: ObjectiveStore, useValue: store },
       ],
@@ -46,7 +47,9 @@ describe('EditObjectiveSheet', () => {
     fixture.detectChanges();
     await fixture.whenStable();
     element = fixture.nativeElement as HTMLElement;
-  });
+  }
+
+  beforeEach(() => render(DATA));
 
   const controls = () => [...element.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('[eSaisie]')];
   const fill = (index: number, value: string) => {
@@ -60,6 +63,13 @@ describe('EditObjectiveSheet', () => {
     await fixture.whenStable();
     fixture.detectChanges();
   };
+  /** Une date commencée et pas finie : le navigateur rend un champ vide, et le signale (validity.badInput). */
+  const leaveIncomplete = (index: number) => {
+    const control = controls()[index];
+    Object.defineProperty(control, 'validity', { configurable: true, value: { badInput: true } });
+    fill(index, '');
+  };
+  const horizonField = () => element.querySelectorAll<HTMLElement>('.e-champ')[3];
 
   it("préremplit le titre, la description, le pourquoi et l'horizon", () => {
     expect(element.querySelector('.e-feuille__titre')?.textContent?.trim()).toBe("Modifier l'objectif");
@@ -102,18 +112,64 @@ describe('EditObjectiveSheet', () => {
       title: 'Courir un semi-marathon en mai',
       description: '',
       why: '',
-      dueDate: expect.any(Date),
+      // L'horizon n'a pas été touché : il reste tel quel, aucune commande ne part pour lui.
+      dueDate: undefined,
     });
+    expect(store.editObjective.mock.calls[0][0].dueDate).toBeUndefined();
     expect(ref.close).toHaveBeenCalled();
   });
 
-  it("ne laisse pas retirer l'horizon, que le store ne sait pas encore effacer, et dit quoi faire", async () => {
-    expect(element.querySelectorAll('.e-champ__libelle')[3].textContent).not.toContain('facultatif');
+  it("retire l'horizon quand son champ est vidé", async () => {
+    // L'horizon est facultatif, et l'aide dit comment le retirer.
+    expect(element.querySelectorAll('.e-champ__libelle')[3].textContent).toContain('facultatif');
+    expect(horizonField().textContent).toContain(OBJECTIVE_HORIZON_REMOVAL_HELP);
+
     fill(3, '');
+    await submit();
+    expect(store.editObjective).toHaveBeenCalledTimes(1);
+    expect(store.editObjective.mock.calls[0][0]).toEqual({
+      id: 'obj-1',
+      title: 'Courir un semi-marathon en mai',
+      description: 'Trois sorties par semaine.',
+      why: 'Pour me prouver que je peux tenir.',
+      dueDate: null,
+    });
+    expect(store.editObjective.mock.calls[0][0].dueDate).toBeNull();
+    expect(ref.close).toHaveBeenCalled();
+  });
+
+  it("une date laissée incomplète n'est pas un horizon retiré : la feuille le dit et n'enregistre rien", async () => {
+    leaveIncomplete(3);
     await submit();
     expect(store.editObjective).not.toHaveBeenCalled();
     expect(ref.close).not.toHaveBeenCalled();
-    expect(element.textContent).toContain(OBJECTIVE_HORIZON_KEPT);
+    expect(horizonField().textContent).toContain("Cette valeur n'est pas lisible. Vérifie ce que tu as écrit.");
+  });
+
+  describe('un objectif sans horizon', () => {
+    beforeEach(() => {
+      TestBed.resetTestingModule();
+      return render({ objective: { ...DATA.objective, dueDate: '' } });
+    });
+
+    it("n'explique pas comment retirer ce qui n'est pas là", () => {
+      expect(controls()[3].value).toBe('');
+      expect(horizonField().textContent).toContain(OBJECTIVE_HORIZON_HELP);
+      expect(horizonField().textContent).not.toContain(OBJECTIVE_HORIZON_REMOVAL_HELP);
+    });
+
+    it("laisse l'horizon comme il est quand autre chose change, et le pose quand une date est choisie", async () => {
+      fill(0, 'Semi-marathon');
+      await submit();
+      expect(store.editObjective.mock.calls[0][0].dueDate).toBeUndefined();
+
+      TestBed.resetTestingModule();
+      await render({ objective: { ...DATA.objective, dueDate: '' } });
+      fill(3, '2027-06-01');
+      await submit();
+      const input = store.editObjective.mock.calls[0][0];
+      expect([input.dueDate.getFullYear(), input.dueDate.getMonth(), input.dueDate.getDate()]).toEqual([2027, 5, 1]);
+    });
   });
 
   it("se ferme sans rien envoyer quand rien n'a changé", async () => {
@@ -160,7 +216,7 @@ describe('EditObjectiveSheet', () => {
 
   it("n'a pas de sceau et parle dans la voix d'Empreinte", () => {
     expect(element.querySelectorAll('.e-btn--sceau')).toHaveLength(0);
-    for (const value of [element.textContent ?? '', OBJECTIVE_TITLE_REQUIRED, OBJECTIVE_HORIZON_KEPT]) {
+    for (const value of [element.textContent ?? '', OBJECTIVE_TITLE_REQUIRED, OBJECTIVE_HORIZON_HELP, OBJECTIVE_HORIZON_REMOVAL_HELP]) {
       expect(motsAEviter(value)).toEqual([]);
       expect(voiceIssues(value)).toEqual([]);
     }

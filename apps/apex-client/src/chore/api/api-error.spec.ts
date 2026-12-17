@@ -4,6 +4,7 @@ import {
   ApiError,
   NETWORK_ERROR,
   UNKNOWN_ERROR,
+  akariQuotaOf,
   errorCodeOf,
   isTransientError,
   isUnknownOutcome,
@@ -25,6 +26,20 @@ describe('toApiError', () => {
     expect(error).toBeInstanceOf(ApiError);
     expect(error).toMatchObject({ code: 'VALIDATION_ERROR', status: 400, message: 'Invalid request' });
     expect(error.details).toEqual([{ path: 'title', message: 'Too big' }]);
+    expect(error.data).toBeNull();
+  });
+
+  it('garde le détail d’un refus rendu en objet (le quota d’Akari), à côté des champs refusés', () => {
+    const details = { limit: 3, used: 3, window: 'total', resetsAt: null };
+    const error = toApiError(httpError(403, { error: { code: 'AKARI_QUOTA_EXCEEDED', message: 'Akari quota exceeded', details } }));
+    expect(error).toMatchObject({ code: 'AKARI_QUOTA_EXCEEDED', status: 403 });
+    expect(error.data).toEqual(details);
+    expect(error.details).toEqual([]);
+  });
+
+  it('un refus sans détail n’en invente pas', () => {
+    const error = toApiError(httpError(403, { error: { code: 'FORBIDDEN', message: 'Forbidden' } }));
+    expect(error).toMatchObject({ code: 'FORBIDDEN', status: 403, data: null, details: [] });
   });
 
   it('lit un corps d’erreur resté en texte', () => {
@@ -46,6 +61,50 @@ describe('toApiError', () => {
     expect(toApiError(new Error('boom'))).toMatchObject({ code: UNKNOWN_ERROR, message: 'boom' });
     const known = new ApiError('WORKFLOW_BUSY', 409, 'busy');
     expect(toApiError(known)).toBe(known);
+  });
+});
+
+describe('akariQuotaOf', () => {
+  const refused = (data: Record<string, unknown> | null, code = 'AKARI_QUOTA_EXCEEDED') => new ApiError(code, 403, 'Akari quota exceeded', [], data);
+
+  it('lit la limite, l’usage, la fenêtre et le moment où elle se relève', () => {
+    expect(akariQuotaOf(refused({ limit: 3, used: 3, window: 'total', resetsAt: null }))).toEqual({
+      limit: 3,
+      used: 3,
+      window: 'total',
+      resetsAt: null,
+    });
+    expect(akariQuotaOf(refused({ limit: 10, used: 12, window: 'day', resetsAt: '2026-12-18T00:00:00.000Z' }))).toEqual({
+      limit: 10,
+      used: 12,
+      window: 'day',
+      resetsAt: '2026-12-18T00:00:00.000Z',
+    });
+    expect(akariQuotaOf(refused({ limit: 50, used: 50, window: 'month', resetsAt: '2027-01-01T00:00:00.000Z' }))?.window).toBe('month');
+  });
+
+  it('lit le corps tel que l’API le rend', () => {
+    const body = { error: { code: 'AKARI_QUOTA_EXCEEDED', message: 'Akari quota exceeded', details: { limit: 3, used: 3, window: 'total', resetsAt: null } } };
+    expect(akariQuotaOf(toApiError(httpError(403, body)))).toEqual({ limit: 3, used: 3, window: 'total', resetsAt: null });
+    expect(akariQuotaOf(toApiError(httpError(403, JSON.stringify(body))))).toEqual({ limit: 3, used: 3, window: 'total', resetsAt: null });
+  });
+
+  it('ne devine rien : un autre refus, pas de détail, ou un détail mal formé rendent null', () => {
+    const complete = { limit: 3, used: 3, window: 'total', resetsAt: null };
+    expect(akariQuotaOf(refused(complete, 'FORBIDDEN'))).toBeNull();
+    expect(akariQuotaOf(refused(null))).toBeNull();
+    expect(akariQuotaOf(new Error('boom'))).toBeNull();
+    expect(akariQuotaOf(refused({ ...complete, limit: '3' }))).toBeNull();
+    expect(akariQuotaOf(refused({ ...complete, limit: -1 }))).toBeNull();
+    expect(akariQuotaOf(refused({ ...complete, limit: 2.5 }))).toBeNull();
+    expect(akariQuotaOf(refused({ ...complete, used: undefined }))).toBeNull();
+    expect(akariQuotaOf(refused({ ...complete, window: 'week' }))).toBeNull();
+    expect(akariQuotaOf(refused({ limit: 3, used: 3 }))).toBeNull();
+  });
+
+  it('une date de retour qui n’est pas un texte vaut « pas de retour »', () => {
+    expect(akariQuotaOf(refused({ limit: 10, used: 10, window: 'day', resetsAt: 1797552000000 }))?.resetsAt).toBeNull();
+    expect(akariQuotaOf(refused({ limit: 10, used: 10, window: 'day' }))?.resetsAt).toBeNull();
   });
 });
 

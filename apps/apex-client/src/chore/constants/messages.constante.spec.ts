@@ -1,6 +1,7 @@
 import { motsAEviter } from '@empreinte-studio/angular/core';
 import {
   FAILURE_REPORTS,
+  SESSION_ANNOUNCEMENTS,
   SUCCESS_ANNOUNCEMENTS,
   failureReport,
   voiceIssues,
@@ -10,6 +11,7 @@ import { IMPORTANCE_OPTIONS, URGENCY_OPTIONS } from './task.constante';
 /** Tous les textes que la plomberie peut dire à la personne. */
 const texts = [
   ...Object.values(SUCCESS_ANNOUNCEMENTS),
+  ...Object.values(SESSION_ANNOUNCEMENTS),
   ...Object.values(FAILURE_REPORTS),
   ...IMPORTANCE_OPTIONS.map((option) => option.libelle),
   ...URGENCY_OPTIONS.map((option) => option.libelle),

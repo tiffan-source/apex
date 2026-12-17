@@ -1,9 +1,12 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
+import { Subject } from 'rxjs';
 import { API_URL, isApiRequest, normalizeApiUrl } from './api.config';
 import { ApiError } from './api-error';
-import { AssistantApi } from './assistant.api';
+import { AssistantApi, toAssistantEvent } from './assistant.api';
+import type { AssistantEvent } from './api.models';
+import { ApiEventStream, type StreamNotice } from './event-stream';
 import { AuthApi } from './auth.api';
 import { ObjectivesApi } from './objectives.api';
 
@@ -128,6 +131,79 @@ describe('AssistantApi', () => {
   });
 });
 
+describe('AssistantApi : le flux de l’assistant', () => {
+  const event = (name: string, data: string): StreamNotice => ({ kind: 'event', event: { event: name, data, id: 'e1' } });
+
+  function setupStream() {
+    const notices = new Subject<StreamNotice>();
+    const streams = { follow: vi.fn(() => notices.asObservable()) };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: API_URL, useValue: API },
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: ApiEventStream, useValue: streams },
+      ],
+    });
+    httpMock = TestBed.inject(HttpTestingController);
+    return { notices, streams, assistant: TestBed.inject(AssistantApi) };
+  }
+
+  it('events → le flux GET /v2/objectives/{id}/assistant/events', () => {
+    const { streams, assistant } = setupStream();
+    assistant.events('semi/1').subscribe().unsubscribe();
+    expect(streams.follow).toHaveBeenCalledTimes(1);
+    expect(streams.follow).toHaveBeenCalledWith('/v2/objectives/semi%2F1/assistant/events');
+  });
+
+  it('dit que le flux est ouvert, puis rouvert, et annonce la réponse d’Akari', () => {
+    const { notices, assistant } = setupStream();
+    const received: AssistantEvent[] = [];
+    assistant.events('semi').subscribe((received_) => received.push(received_));
+
+    notices.next({ kind: 'open', reopened: false });
+    notices.next(event('turn.succeeded', '{"replyMessageId":"m9"}'));
+    notices.next({ kind: 'open', reopened: true });
+
+    expect(received).toEqual([
+      { type: 'connected', reconnected: false },
+      { type: 'turn.succeeded', replyMessageId: 'm9' },
+      { type: 'connected', reconnected: true },
+    ]);
+  });
+
+  it('ignore un événement que ce client ne connaît pas, ou dont les données ne sont pas celles du contrat', () => {
+    const { notices, assistant } = setupStream();
+    const received: AssistantEvent[] = [];
+    assistant.events('semi').subscribe((received_) => received.push(received_));
+
+    notices.next(event('tree.changed', '{"objectiveId":"semi"}'));
+    notices.next(event('message', '{"replyMessageId":"m9"}'));
+    notices.next(event('turn.succeeded', 'pas du JSON'));
+    notices.next(event('turn.succeeded', 'null'));
+    notices.next(event('turn.succeeded', '{"replyMessageId":7}'));
+    notices.next(event('turn.succeeded', '{"replyMessageId":""}'));
+    notices.next(event('turn.succeeded', '{}'));
+    expect(received).toEqual([]);
+
+    // Des données en plus ne gênent pas.
+    expect(toAssistantEvent(event('turn.succeeded', '{"replyMessageId":"m9","autre":true}'))).toEqual({
+      type: 'turn.succeeded',
+      replyMessageId: 'm9',
+    });
+  });
+
+  it('se termine avec le flux, sans erreur', () => {
+    const { notices, assistant } = setupStream();
+    const ended = vi.fn();
+    const failed = vi.fn();
+    assistant.events('semi').subscribe({ complete: ended, error: failed });
+    notices.complete();
+    expect(ended).toHaveBeenCalledTimes(1);
+    expect(failed).not.toHaveBeenCalled();
+  });
+});
+
 describe('AuthApi', () => {
   it.each([
     ['login', 'POST', '/v2/auth/login'],
@@ -142,6 +218,30 @@ describe('AuthApi', () => {
     expect(request.request.body).toEqual(credentials);
     request.flush({ user: { id: 'u1', name: 'Léa', email: 'lea@exemple.com' }, session: null });
     await expect(call).resolves.toMatchObject({ user: { id: 'u1' } });
+  });
+
+  it('logout → POST /v2/auth/logout, sans corps ; la réponse (204) ne rend rien', async () => {
+    const { httpMock, auth } = setup();
+    const call = auth.logout();
+
+    const request = httpMock.expectOne(`${API}/v2/auth/logout`);
+    expect(request.request.method).toBe('POST');
+    expect(request.request.body).toBeNull();
+    request.flush(null, { status: 204, statusText: 'No Content' });
+    await expect(call).resolves.toBeNull();
+  });
+
+  it('une déconnexion refusée donne le code de l’API ; sans réponse, NETWORK_ERROR', async () => {
+    const { httpMock, auth } = setup();
+    const refused = auth.logout();
+    httpMock
+      .expectOne(`${API}/v2/auth/logout`)
+      .flush({ error: { code: 'UNAUTHENTICATED', message: 'Authentication required' } }, { status: 401, statusText: 'Unauthorized' });
+    await expect(refused).rejects.toMatchObject({ code: 'UNAUTHENTICATED', status: 401 });
+
+    const unanswered = auth.logout();
+    httpMock.expectOne(`${API}/v2/auth/logout`).error(new ProgressEvent('error'));
+    await expect(unanswered).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
   });
 
   it('des identifiants refusés donnent INVALID_CREDENTIALS', async () => {

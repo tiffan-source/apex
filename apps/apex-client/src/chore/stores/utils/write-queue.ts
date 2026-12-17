@@ -5,8 +5,10 @@ import { SessionStore } from "../session.store";
 /**
  * La file des écritures d'ObjectiveStore.
  *
- * - Les écritures partent une par une, dans l'ordre des gestes : les cas d'usage du domaine relisent puis
- *   réenregistrent un objectif entier, deux écritures simultanées pourraient s'écraser en base.
+ * - Les écritures partent une par une, dans l'ordre des gestes. Le serveur n'enregistre plus un arbre entier :
+ *   chaque commande écrit un seul élément, et seulement les champs qu'elle change (apex-brain, ADR 0011). Mais
+ *   sur le même champ du même élément, la dernière écriture l'emporte : deux gestes partis ensemble pourraient
+ *   arriver dans le désordre, et le plus ancien resterait en base.
  * - Aucune réponse n'est perdue : chaque geste reçoit la sienne (id définitif, retour en arrière, annonce).
  * - Aucun geste ne vise un élément encore optimiste (id temporaire) : l'écriture optimiste
  *   (optimistic-writes.ts) le laisse de côté. Une écriture part donc toujours avec des ids définitifs.

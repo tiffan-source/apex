@@ -17,8 +17,8 @@ export type EditObjectiveInput = {
   description?: string;
   /** Absent, le pourquoi reste tel quel ; `""` le vide. */
   why?: string;
-  /** Absente, l'échéance reste telle quelle. */
-  dueDate?: Date;
+  /** Absente, l'échéance reste telle quelle ; `null` la retire. */
+  dueDate?: Date | null;
 };
 
 export function withEditObjective() {
@@ -52,7 +52,10 @@ export function withEditObjective() {
         },
       });
 
-      /** Les commandes du geste : seulement ce qui a changé, dans l'ordre renommer, préciser, donner une échéance. */
+      /**
+       * Les commandes du geste : seulement ce qui a changé, dans l'ordre renommer, préciser, puis donner une
+       * échéance ou la retirer.
+       */
       const commandsFor = (old: ObjectiveViewModel, shown: ObjectiveViewModel): WriteCommand<ObjectiveEntity>[] => {
         const commands: WriteCommand<ObjectiveEntity>[] = [];
         if (shown.title !== old.title) {
@@ -65,8 +68,12 @@ export function withEditObjective() {
         if (clarified.length > 0) {
           commands.push(command(old, shown, clarified, (id) => objectivesApi.clarifyObjective(id, clarify)));
         }
-        if (shown.dueDate !== old.dueDate && shown.dueDate) {
-          commands.push(command(old, shown, ['dueDate'], (id) => objectivesApi.setObjectiveDeadline(id, shown.dueDate)));
+        if (shown.dueDate !== old.dueDate) {
+          commands.push(
+            command(old, shown, ['dueDate'], (id) =>
+              shown.dueDate ? objectivesApi.setObjectiveDeadline(id, shown.dueDate) : objectivesApi.removeObjectiveDeadline(id),
+            ),
+          );
         }
         return commands;
       };
@@ -74,20 +81,22 @@ export function withEditObjective() {
       return {
         /**
          * Modifie un objectif ou une étape, d'abord dans l'état puis par l'API, une commande par intention
-         * (renameObjective, clarifyObjective, setObjectiveDeadline), seulement pour ce qui a changé. Chacune est
-         * acceptée ou revient en arrière seule ; l'arbre n'est relu que si l'issue de l'une d'elles est inconnue.
+         * (renameObjective, clarifyObjective, setObjectiveDeadline ou removeObjectiveDeadline), seulement pour ce
+         * qui a changé. Chacune est acceptée ou revient en arrière seule ; l'arbre n'est relu que si l'issue de
+         * l'une d'elles est inconnue.
          */
         editObjective({ id, title, description, why, dueDate }: EditObjectiveInput): void {
           // Rien à modifier si l'objectif n'est pas (ou plus) chargé
           const old = store.objectives().find((objective) => objective.id === id);
           if (!old) return;
-          // Un champ absent reste tel qu'il est affiché, comme l'API le laisse en base.
+          // Un champ absent reste tel qu'il est affiché, comme l'API le laisse en base. Une échéance retirée
+          // (null) s'écrit vide, comme celle d'un objectif qui n'en a jamais eu.
           const shown: ObjectiveViewModel = {
             ...old,
             title,
             description: description ?? old.description,
             why: why ?? old.why,
-            dueDate: dueDate?.toISOString() ?? old.dueDate,
+            dueDate: dueDate === undefined ? old.dueDate : (dueDate?.toISOString() ?? ''),
           };
           const commands = commandsFor(old, shown);
           if (commands.length === 0) return;
