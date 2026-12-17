@@ -159,7 +159,11 @@ export type ReprioritizeTaskBody = {
   urgency: number;
 };
 
-/** PATCH /v2/tasks/{id}/move : vers une autre étape, un objectif, un ancêtre. */
+/**
+ * PATCH /v2/tasks/{id}/move : vers l'objectif du pas ou l'une de ses étapes. Un pas ne sort pas de son arbre
+ * (apex-brain, ADR 0011) : une destination ailleurs répond 404 `OBJECTIVE_NOT_FOUND`, comme une destination
+ * inconnue.
+ */
 export type MoveTaskBody = {
   objectiveId: string;
 };

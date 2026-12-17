@@ -26,7 +26,7 @@ export const TASK_TITLE_TO_SAVE_REQUIRED = "Écris ce pas en quelques mots pour 
 /**
  * La feuille « Modifier le pas » : son intitulé, son étape, son importance et son urgence.
  * Un pas sans étape s'y range dans une étape. L'enregistrement est optimiste : la feuille se ferme tout de suite.
- * Rien ne part si rien n'a changé : une modification d'un pas réenregistre aussi ses voisins en base.
+ * Rien ne part si rien n'a changé : chaque commande n'écrit que le champ qu'elle change, il n'y a alors rien à écrire.
  */
 @Component({
   selector: 'app-edit-task-sheet',
