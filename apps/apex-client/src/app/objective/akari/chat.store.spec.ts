@@ -1,12 +1,21 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { Observable, Subject, throwError } from 'rxjs';
 import { SessionStore } from '../../../chore/stores/session.store';
 import { AnnoncesStore } from '../../../chore/stores/annonces.store';
 import { AkariWritesStore } from '../../../chore/stores/akari-writes.store';
 import { isTemporaryId } from '../../../chore/stores/utils/map-optimistique-id';
 import { AssistantApi } from '../../../chore/api/assistant.api';
 import { ApiError } from '../../../chore/api/api-error';
-import type { AkariQuotaDetails, ToolCall, WorkflowActivity, WorkflowActivityStep, WorkflowState } from '../../../chore/api/api.models';
+import type {
+  AkariQuotaDetails,
+  AssistantEvent,
+  ConversationResponse,
+  ToolCall,
+  WorkflowActivity,
+  WorkflowActivityStep,
+  WorkflowState,
+} from '../../../chore/api/api.models';
 import { FAILURE_REPORTS, voiceIssues } from '../../../chore/constants/messages.constante';
 import { AKARI_STATUS } from './activity.mapper';
 import {
@@ -25,7 +34,7 @@ import { AKARI_CLOSED, akariQuotaPhrase } from './quota.mapper';
 /*
  * La conversation avec Akari, API simulée : historique, envoi optimiste, interrogation de l'état toutes les
  * secondes, demande d'accord, écriture acceptée confiée à AkariWritesStore, pannes, annonces, ce que le compte
- * ne permet pas (quota, accès) et la zone de réponse.
+ * ne permet pas (quota, accès), la zone de réponse, et le flux de l'assistant (un tour joué ailleurs).
  */
 
 const STAGE_CALL: ToolCall = { id: 'call-1', name: 'createSubObjective', arguments: { parentObjectiveId: 'semi', title: 'Portfolio' } };
@@ -72,8 +81,22 @@ function setup() {
     state: vi.fn(async () => state),
     sendMessage: vi.fn(async () => state),
     respondToPermission: vi.fn(async () => state),
+    // Le flux de l'assistant : chaque abonnement est une connexion, que le test fait parler (`announce`).
+    events: vi.fn(
+      (objectiveId: string) =>
+        new Observable<AssistantEvent>((subscriber) => {
+          streams.opened.push(objectiveId);
+          const listening = announced.subscribe(subscriber);
+          return () => {
+            streams.closed.push(objectiveId);
+            listening.unsubscribe();
+          };
+        }),
+    ),
   };
-  const akariWrites = { reloadAfterWrite: vi.fn() };
+  const announced = new Subject<AssistantEvent>();
+  const streams = { opened: [] as string[], closed: [] as string[] };
+  const akariWrites = { reloadAfterWrite: vi.fn(), reloadAfterTurnElsewhere: vi.fn() };
   const annonces = { annoncer: vi.fn(), signaler: vi.fn(), retirer: vi.fn() };
   // Les rôles du compte n'ont pas changé, sauf dans les tests qui le disent.
   const session = { isAuthenticated: signal(true), renewRoles: vi.fn(async () => false) };
@@ -95,6 +118,10 @@ function setup() {
     annonces,
     session,
     setState: (next: WorkflowState) => (state = next),
+    /** Les connexions au flux : ouvertes, fermées, dans l'ordre. */
+    streams,
+    /** Le flux de l'assistant annonce. */
+    announce: (event: AssistantEvent) => announced.next(event),
   };
 }
 
@@ -851,6 +878,359 @@ describe('ChatStore : la zone de réponse', () => {
     expect(giveBackToDraft('', 'Bonjour')).toBe('Bonjour');
     expect(giveBackToDraft('   ', 'Bonjour')).toBe('Bonjour');
     expect(giveBackToDraft('Suite', 'Bonjour')).toBe('Bonjour\nSuite');
+  });
+});
+
+describe('ChatStore : le flux de l’assistant', () => {
+  const HISTORY: ConversationResponse = {
+    id: 'c1',
+    messages: [
+      { id: 'm1', sender: 'u1', content: 'Salut.', createdAt: new Date(2026, 9, 20, 9).toISOString() },
+      { id: 'm2', sender: 'AI', content: 'Bonjour.', createdAt: new Date(2026, 9, 20, 10).toISOString() },
+    ],
+  };
+  /** Un tour joué ailleurs : le message de la personne, puis la réponse d'Akari. */
+  const ELSEWHERE = [
+    { id: 'm3', sender: 'u1', content: 'Et la vitesse ?', createdAt: new Date(2026, 9, 20, 11).toISOString() },
+    { id: 'm4', sender: 'AI', content: 'Ajoutons du fractionné.', createdAt: new Date(2026, 9, 20, 12).toISOString() },
+  ];
+  const AFTER: ConversationResponse = { id: 'c1', messages: [...HISTORY.messages, ...ELSEWHERE] };
+  const replied = () => ready({ lastRegisteredMessage: ELSEWHERE[1] });
+  /** Le tour en cours, le message de la personne enregistré (comme le serveur le rend dès l'envoi). */
+  const thinking = () => processing('thinking', { lastRegisteredMessage: ELSEWHERE[0] });
+  const contents = (store: { orderLatestMessages(): { content: string }[] }) => store.orderLatestMessages().map((message) => message.content);
+
+  /** L'écran ouvert sur l'objectif : l'historique chargé, Akari au repos, le flux ouvert. */
+  async function opened() {
+    const context = setup();
+    context.assistant.conversation.mockResolvedValue(HISTORY);
+    context.store.loadChatHistory({ objectifId: 'semi' });
+    context.store.initWorkflow('semi');
+    await tick();
+    context.announce({ type: 'connected', reconnected: false });
+    await tick();
+    return context;
+  }
+
+  const setVisibility = (visibility: 'visible' | 'hidden') => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility });
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+
+  afterEach(() => {
+    // Rend à jsdom son propre état de visibilité.
+    delete (document as { visibilityState?: unknown }).visibilityState;
+  });
+
+  it('suit le flux de l’objectif ouvert, sans rien relire à sa première ouverture', async () => {
+    const { store, assistant, akariWrites, streams } = await opened();
+
+    expect(assistant.events).toHaveBeenCalledWith('semi');
+    expect(streams.opened).toEqual(['semi']);
+    // L'état vient d'être lu à l'ouverture de l'écran : une fois.
+    expect(assistant.state).toHaveBeenCalledTimes(1);
+    expect(assistant.conversation).toHaveBeenCalledTimes(1);
+    expect(akariWrites.reloadAfterTurnElsewhere).not.toHaveBeenCalled();
+    expect(store.canSendMessage()).toBe(true);
+  });
+
+  describe('pendant un tour lancé ici', () => {
+    it('la réponse annoncée est lue tout de suite, sans attendre la prochaine interrogation', async () => {
+      const { store, assistant, annonces, akariWrites, setState, announce } = await opened();
+      setState(thinking());
+      store.sendMessageToAi({ message: 'Et la vitesse ?', objectiveId: 'semi' });
+      await tick();
+      expect(store.isStreaming()).toBe(true);
+      const readsBefore = assistant.state.mock.calls.length;
+
+      // Akari répond 300 ms après la dernière interrogation : la suivante n'aurait lieu que 700 ms plus tard.
+      await tick(300);
+      setState(replied());
+      announce({ type: 'turn.succeeded', replyMessageId: 'm4' });
+      await tick();
+
+      expect(assistant.state).toHaveBeenCalledTimes(readsBefore + 1);
+      expect(store.isStreaming()).toBe(false);
+      expect(store.canSendMessage()).toBe(true);
+      expect(contents(store)).toEqual(['Salut.', 'Bonjour.', 'Et la vitesse ?', 'Ajoutons du fractionné.']);
+      expect(annonces.annoncer).toHaveBeenCalledWith(AKARI_REPLIED);
+      // Le tour s'est joué ici : cette page a tout vu, rien d'autre n'est relu.
+      expect(akariWrites.reloadAfterTurnElsewhere).not.toHaveBeenCalled();
+      expect(assistant.conversation).toHaveBeenCalledTimes(1);
+    });
+
+    it('l’interrogation l’avait déjà lue : l’annonce ne relit rien', async () => {
+      const { store, assistant, annonces, setState, announce } = await opened();
+      setState(thinking());
+      store.sendMessageToAi({ message: 'Et la vitesse ?', objectiveId: 'semi' });
+      await tick();
+      setState(replied());
+      await tick(AKARI_POLL_INTERVAL);
+      expect(store.messages().at(-1)?.id).toBe('m4');
+      const reads = assistant.state.mock.calls.length;
+      const conversations = assistant.conversation.mock.calls.length;
+
+      announce({ type: 'turn.succeeded', replyMessageId: 'm4' });
+      await tick(3 * AKARI_POLL_INTERVAL);
+
+      expect(assistant.state).toHaveBeenCalledTimes(reads);
+      expect(assistant.conversation).toHaveBeenCalledTimes(conversations);
+      expect(annonces.annoncer).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('un tour joué ailleurs (un autre onglet, un autre appareil)', () => {
+    it('au repos : la conversation et les objectifs sont relus, et la réponse est annoncée', async () => {
+      const { store, assistant, annonces, akariWrites, setState, announce } = await opened();
+      expect(contents(store)).toEqual(['Salut.', 'Bonjour.']);
+
+      setState(replied());
+      assistant.conversation.mockResolvedValue(AFTER);
+      announce({ type: 'turn.succeeded', replyMessageId: 'm4' });
+      await tick();
+
+      // Le message écrit ailleurs et la réponse d'Akari, dans l'ordre.
+      expect(contents(store)).toEqual(['Salut.', 'Bonjour.', 'Et la vitesse ?', 'Ajoutons du fractionné.']);
+      expect(akariWrites.reloadAfterTurnElsewhere).toHaveBeenCalledTimes(1);
+      expect(annonces.annoncer).toHaveBeenCalledWith(AKARI_REPLIED);
+      expect(annonces.signaler).not.toHaveBeenCalled();
+      expect(store.canSendMessage()).toBe(true);
+      expect(store.isStreaming()).toBe(false);
+    });
+
+    it('garde ce que la personne écrit ici pendant ce temps', async () => {
+      const { store, assistant, setState, announce } = await opened();
+      store.writeDraft('Je réfléchis encore à');
+
+      setState(replied());
+      assistant.conversation.mockResolvedValue(AFTER);
+      announce({ type: 'turn.succeeded', replyMessageId: 'm4' });
+      await tick();
+
+      expect(store.draft()).toBe('Je réfléchis encore à');
+    });
+
+    /** Un tour lancé ici, où Akari demande un accord : la page attend la réponse de la personne, sans interroger. */
+    async function awaitingPermissionHere() {
+      const context = await opened();
+      context.setState(thinking());
+      context.store.sendMessageToAi({ message: 'Et la vitesse ?', objectiveId: 'semi' });
+      await tick();
+      context.setState(asking(STAGE_CALL));
+      await tick(AKARI_POLL_INTERVAL);
+      expect(context.store.isAwaitingPermission()).toBe(true);
+      expect(context.akariWrites.reloadAfterTurnElsewhere).not.toHaveBeenCalled();
+      return context;
+    }
+
+    it('un accord donné ailleurs : la demande s’en va, et ce qu’Akari a ajouté arrive', async () => {
+      const { store, assistant, akariWrites, setState, announce } = await awaitingPermissionHere();
+
+      // La personne accepte sur son téléphone : cette page n'interroge plus, seul le flux le lui apprend.
+      setState(replied());
+      assistant.conversation.mockResolvedValue(AFTER);
+      announce({ type: 'turn.succeeded', replyMessageId: 'm4' });
+      await tick();
+
+      expect(store.isAwaitingPermission()).toBe(false);
+      expect(store.canSendMessage()).toBe(true);
+      expect(akariWrites.reloadAfterTurnElsewhere).toHaveBeenCalledTimes(1);
+      // Elle n'a pas accepté ici : AkariWritesStore n'attendait rien.
+      expect(akariWrites.reloadAfterWrite).not.toHaveBeenCalled();
+      expect(contents(store)).toContain('Ajoutons du fractionné.');
+    });
+
+    it('sans flux, la demande à laquelle on a déjà répondu ailleurs mène aussi à tout relire', async () => {
+      const { store, assistant, annonces, akariWrites, setState } = await awaitingPermissionHere();
+
+      assistant.respondToPermission.mockRejectedValueOnce(new ApiError('NO_PENDING_PERMISSION', 409, 'No pending permission'));
+      setState(replied());
+      assistant.conversation.mockResolvedValue(AFTER);
+      store.respondToPermission(true);
+      await tick();
+
+      expect(annonces.signaler).not.toHaveBeenCalled();
+      expect(akariWrites.reloadAfterTurnElsewhere).toHaveBeenCalledTimes(1);
+      expect(contents(store)).toEqual(['Salut.', 'Bonjour.', 'Et la vitesse ?', 'Ajoutons du fractionné.']);
+    });
+
+    it('un message envoyé pendant ce tour est refusé (tour déjà en cours) : la page suit alors ce tour, et relit tout à sa fin', async () => {
+      const { store, assistant, annonces, akariWrites, setState } = await opened();
+      assistant.sendMessage.mockRejectedValueOnce(new ApiError('WORKFLOW_BUSY', 409, 'Workflow busy'));
+      setState(processing('thinking'));
+
+      store.sendMessageToAi({ message: 'Autre chose', objectiveId: 'semi' });
+      await tick();
+      expect(annonces.signaler).toHaveBeenCalledWith(AKARI_REPORTS.busy);
+      expect(store.draft()).toBe('Autre chose');
+      expect(store.isStreaming()).toBe(true);
+      expect(akariWrites.reloadAfterTurnElsewhere).not.toHaveBeenCalled();
+
+      setState(replied());
+      assistant.conversation.mockResolvedValue(AFTER);
+      await tick(AKARI_POLL_INTERVAL);
+
+      expect(contents(store)).toEqual(['Salut.', 'Bonjour.', 'Et la vitesse ?', 'Ajoutons du fractionné.']);
+      expect(akariWrites.reloadAfterTurnElsewhere).toHaveBeenCalledTimes(1);
+      // Son propre message, refusé, attend toujours dans la zone de réponse.
+      expect(store.draft()).toBe('Autre chose');
+    });
+
+    it('ne relit qu’une fois : le tour suivant, lancé ici, ne recharge plus rien', async () => {
+      const { store, assistant, akariWrites, setState, announce } = await opened();
+      setState(replied());
+      assistant.conversation.mockResolvedValue(AFTER);
+      announce({ type: 'turn.succeeded', replyMessageId: 'm4' });
+      await tick();
+      expect(akariWrites.reloadAfterTurnElsewhere).toHaveBeenCalledTimes(1);
+
+      const mine = { id: 'm5', sender: 'u1', content: 'Merci.', createdAt: new Date(2026, 9, 20, 13).toISOString() };
+      const answer = { id: 'm6', sender: 'AI', content: 'Avec plaisir.', createdAt: new Date(2026, 9, 20, 14).toISOString() };
+      setState(processing('thinking', { lastRegisteredMessage: mine }));
+      store.sendMessageToAi({ message: 'Merci.', objectiveId: 'semi' });
+      await tick();
+      setState(ready({ lastRegisteredMessage: answer }));
+      await tick(AKARI_POLL_INTERVAL);
+
+      expect(contents(store).slice(-2)).toEqual(['Merci.', 'Avec plaisir.']);
+      expect(akariWrites.reloadAfterTurnElsewhere).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('après une coupure du flux', () => {
+    it('l’état est relu ; sans rien de neuf, rien d’autre', async () => {
+      const { assistant, akariWrites, announce } = await opened();
+      announce({ type: 'connected', reconnected: true });
+      await tick();
+
+      expect(assistant.state).toHaveBeenCalledTimes(2);
+      expect(assistant.conversation).toHaveBeenCalledTimes(1);
+      expect(akariWrites.reloadAfterTurnElsewhere).not.toHaveBeenCalled();
+    });
+
+    it('un tour joué ailleurs pendant la coupure est rattrapé', async () => {
+      const { store, assistant, annonces, akariWrites, setState, announce } = await opened();
+      // L'annonce s'est perdue : le flux n'est pas rejoué.
+      setState(replied());
+      assistant.conversation.mockResolvedValue(AFTER);
+      announce({ type: 'connected', reconnected: true });
+      await tick();
+
+      expect(contents(store)).toEqual(['Salut.', 'Bonjour.', 'Et la vitesse ?', 'Ajoutons du fractionné.']);
+      expect(akariWrites.reloadAfterTurnElsewhere).toHaveBeenCalledTimes(1);
+      expect(annonces.annoncer).toHaveBeenCalledWith(AKARI_REPLIED);
+    });
+
+    it('un tour en cours ailleurs est suivi jusqu’à sa fin, puis tout est relu', async () => {
+      const { store, assistant, akariWrites, setState, announce } = await opened();
+      setState(processing('thinking', { lastRegisteredMessage: ELSEWHERE[0] }));
+      announce({ type: 'connected', reconnected: true });
+      await tick();
+
+      // La page montre qu'Akari travaille, et le message écrit ailleurs.
+      expect(store.isStreaming()).toBe(true);
+      expect(store.canSendMessage()).toBe(false);
+      expect(contents(store)).toEqual(['Salut.', 'Bonjour.', 'Et la vitesse ?']);
+      expect(akariWrites.reloadAfterTurnElsewhere).not.toHaveBeenCalled();
+
+      setState(replied());
+      assistant.conversation.mockResolvedValue(AFTER);
+      await tick(AKARI_POLL_INTERVAL);
+      expect(store.isStreaming()).toBe(false);
+      expect(contents(store)).toEqual(['Salut.', 'Bonjour.', 'Et la vitesse ?', 'Ajoutons du fractionné.']);
+      expect(akariWrites.reloadAfterTurnElsewhere).toHaveBeenCalledTimes(1);
+    });
+
+    it('pendant un tour suivi ici, l’interrogation continue comme avant', async () => {
+      const { store, akariWrites, setState, announce } = await opened();
+      setState(thinking());
+      store.sendMessageToAi({ message: 'Et la vitesse ?', objectiveId: 'semi' });
+      await tick();
+      announce({ type: 'connected', reconnected: true });
+      await tick();
+      expect(store.isStreaming()).toBe(true);
+
+      setState(replied());
+      await tick(AKARI_POLL_INTERVAL);
+      expect(store.isStreaming()).toBe(false);
+      expect(store.messages().at(-1)?.id).toBe('m4');
+      expect(akariWrites.reloadAfterTurnElsewhere).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('l’onglet', () => {
+    it('caché, ferme le flux ; de retour, le rouvre et relit l’état', async () => {
+      const { assistant, streams, announce } = await opened();
+      expect(streams).toEqual({ opened: ['semi'], closed: [] });
+
+      setVisibility('hidden');
+      await tick();
+      expect(streams).toEqual({ opened: ['semi'], closed: ['semi'] });
+
+      setVisibility('visible');
+      await tick();
+      expect(streams).toEqual({ opened: ['semi', 'semi'], closed: ['semi'] });
+
+      // Pour ApiEventStream c'est un nouvel abonnement, donc une première ouverture ; pour l'écran, un retour.
+      announce({ type: 'connected', reconnected: false });
+      await tick();
+      expect(assistant.state).toHaveBeenCalledTimes(2);
+    });
+
+    it('caché dès l’ouverture de l’écran, n’ouvre le flux qu’une fois visible', async () => {
+      setVisibility('hidden');
+      const { store, streams } = setup();
+      store.initWorkflow('semi');
+      await tick();
+      expect(streams.opened).toEqual([]);
+
+      setVisibility('visible');
+      await tick();
+      expect(streams.opened).toEqual(['semi']);
+    });
+
+    it('un événement de visibilité qui ne change rien ne rouvre pas le flux', async () => {
+      const { streams } = await opened();
+      setVisibility('visible');
+      await tick();
+      expect(streams).toEqual({ opened: ['semi'], closed: [] });
+    });
+  });
+
+  it('un autre objectif : le flux du précédent est fermé, celui du nouveau ouvert', async () => {
+    const { store, assistant, streams, announce } = await opened();
+    store.initWorkflow('marathon');
+    await tick();
+    expect(streams).toEqual({ opened: ['semi', 'marathon'], closed: ['semi'] });
+
+    // La première ouverture du flux du nouvel objectif ne relit rien de plus.
+    const reads = assistant.state.mock.calls.length;
+    announce({ type: 'connected', reconnected: false });
+    await tick();
+    expect(assistant.state).toHaveBeenCalledTimes(reads);
+  });
+
+  it('quitter l’écran ferme le flux', async () => {
+    const { streams } = await opened();
+    TestBed.resetTestingModule();
+    expect(streams).toEqual({ opened: ['semi'], closed: ['semi'] });
+  });
+
+  it('un flux en panne ne casse rien et ne se signale pas : la conversation marche comme avant', async () => {
+    const { store, assistant, annonces, setState } = setup();
+    assistant.events.mockReturnValue(throwError(() => new Error('flux cassé')));
+    store.initWorkflow('semi');
+    await tick();
+    expect(annonces.signaler).not.toHaveBeenCalled();
+    expect(store.canSendMessage()).toBe(true);
+
+    setState(processing('thinking', { lastRegisteredMessage: registered('m8', 'u1', 'Bonjour') }));
+    store.sendMessageToAi({ message: 'Bonjour', objectiveId: 'semi' });
+    await tick();
+    setState(ready({ lastRegisteredMessage: registered('m9', 'AI', 'Bonjour.') }));
+    await tick(AKARI_POLL_INTERVAL);
+    expect(store.messages().map((message) => message.id)).toEqual(['m8', 'm9']);
+    expect(annonces.signaler).not.toHaveBeenCalled();
   });
 });
 

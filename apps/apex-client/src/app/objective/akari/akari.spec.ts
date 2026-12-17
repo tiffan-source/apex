@@ -1,6 +1,7 @@
 import { computed, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { NEVER } from 'rxjs';
 import { motsAEviter } from '@empreinte-studio/angular/core';
 import { ObjectiveStore } from '../../../chore/stores/objective.store';
 import { AnnoncesStore } from '../../../chore/stores/annonces.store';
@@ -557,6 +558,7 @@ describe('Akari : un message refusé, avec le vrai ChatStore', () => {
       state: vi.fn(async () => READY),
       sendMessage: vi.fn(sendMessage),
       respondToPermission: vi.fn(),
+      events: vi.fn(() => NEVER),
     };
     TestBed.configureTestingModule({
       imports: [Akari],
@@ -572,7 +574,7 @@ describe('Akari : un message refusé, avec le vrai ChatStore', () => {
           },
         },
         { provide: AssistantApi, useValue: assistant },
-        { provide: AkariWritesStore, useValue: { reloadAfterWrite: vi.fn() } },
+        { provide: AkariWritesStore, useValue: { reloadAfterWrite: vi.fn(), reloadAfterTurnElsewhere: vi.fn() } },
       ],
     });
     const annonces = TestBed.inject(AnnoncesStore);

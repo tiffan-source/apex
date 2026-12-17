@@ -1,9 +1,12 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
+import { Subject } from 'rxjs';
 import { API_URL, isApiRequest, normalizeApiUrl } from './api.config';
 import { ApiError } from './api-error';
-import { AssistantApi } from './assistant.api';
+import { AssistantApi, toAssistantEvent } from './assistant.api';
+import type { AssistantEvent } from './api.models';
+import { ApiEventStream, type StreamNotice } from './event-stream';
 import { AuthApi } from './auth.api';
 import { ObjectivesApi } from './objectives.api';
 
@@ -125,6 +128,79 @@ describe('AssistantApi', () => {
     expect(request.request.body).toEqual(body);
     request.flush({ ok: method });
     await expect(call).resolves.toEqual({ ok: method });
+  });
+});
+
+describe('AssistantApi : le flux de l’assistant', () => {
+  const event = (name: string, data: string): StreamNotice => ({ kind: 'event', event: { event: name, data, id: 'e1' } });
+
+  function setupStream() {
+    const notices = new Subject<StreamNotice>();
+    const streams = { follow: vi.fn(() => notices.asObservable()) };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: API_URL, useValue: API },
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: ApiEventStream, useValue: streams },
+      ],
+    });
+    httpMock = TestBed.inject(HttpTestingController);
+    return { notices, streams, assistant: TestBed.inject(AssistantApi) };
+  }
+
+  it('events → le flux GET /v2/objectives/{id}/assistant/events', () => {
+    const { streams, assistant } = setupStream();
+    assistant.events('semi/1').subscribe().unsubscribe();
+    expect(streams.follow).toHaveBeenCalledTimes(1);
+    expect(streams.follow).toHaveBeenCalledWith('/v2/objectives/semi%2F1/assistant/events');
+  });
+
+  it('dit que le flux est ouvert, puis rouvert, et annonce la réponse d’Akari', () => {
+    const { notices, assistant } = setupStream();
+    const received: AssistantEvent[] = [];
+    assistant.events('semi').subscribe((received_) => received.push(received_));
+
+    notices.next({ kind: 'open', reopened: false });
+    notices.next(event('turn.succeeded', '{"replyMessageId":"m9"}'));
+    notices.next({ kind: 'open', reopened: true });
+
+    expect(received).toEqual([
+      { type: 'connected', reconnected: false },
+      { type: 'turn.succeeded', replyMessageId: 'm9' },
+      { type: 'connected', reconnected: true },
+    ]);
+  });
+
+  it('ignore un événement que ce client ne connaît pas, ou dont les données ne sont pas celles du contrat', () => {
+    const { notices, assistant } = setupStream();
+    const received: AssistantEvent[] = [];
+    assistant.events('semi').subscribe((received_) => received.push(received_));
+
+    notices.next(event('tree.changed', '{"objectiveId":"semi"}'));
+    notices.next(event('message', '{"replyMessageId":"m9"}'));
+    notices.next(event('turn.succeeded', 'pas du JSON'));
+    notices.next(event('turn.succeeded', 'null'));
+    notices.next(event('turn.succeeded', '{"replyMessageId":7}'));
+    notices.next(event('turn.succeeded', '{"replyMessageId":""}'));
+    notices.next(event('turn.succeeded', '{}'));
+    expect(received).toEqual([]);
+
+    // Des données en plus ne gênent pas.
+    expect(toAssistantEvent(event('turn.succeeded', '{"replyMessageId":"m9","autre":true}'))).toEqual({
+      type: 'turn.succeeded',
+      replyMessageId: 'm9',
+    });
+  });
+
+  it('se termine avec le flux, sans erreur', () => {
+    const { notices, assistant } = setupStream();
+    const ended = vi.fn();
+    const failed = vi.fn();
+    assistant.events('semi').subscribe({ complete: ended, error: failed });
+    notices.complete();
+    expect(ended).toHaveBeenCalledTimes(1);
+    expect(failed).not.toHaveBeenCalled();
   });
 });
 

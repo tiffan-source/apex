@@ -27,7 +27,8 @@ export function isWriting(state: WorkflowState): boolean {
 /**
  * Ce qu'Akari ajoute avec l'accord de la personne (une étape, un pas) arrive sur l'arête au fil des ajouts
  * (cahier de migration, § 5). Fourni par la coque, à côté d'ObjectiveStore : il survit au départ de l'écran
- * Akari, alors que ChatStore (fourni par l'écran) s'arrête avec lui.
+ * Akari, alors que ChatStore (fourni par l'écran) s'arrête avec lui. Ce qu'il a ajouté pendant un tour joué
+ * ailleurs (un autre onglet, un autre appareil) arrive aussi : ChatStore l'apprend par le flux de l'assistant.
  *
  * À l'accord sur un outil d'écriture, ChatStore lui confie la réponse de l'API à cet accord. Le workflow passe
  * aussitôt à l'écriture (`activity.step` vaut `writing`), sur le serveur ; dès qu'il en sort (nouvelle demande
@@ -58,6 +59,14 @@ export const AkariWritesStore = signalStore(
         );
 
       return {
+        /**
+         * Un tour d'Akari s'est joué, en tout ou en partie, ailleurs que sur cette page (un autre onglet, un autre
+         * appareil) : ce qu'il y a ajouté avec l'accord de la personne n'est pas connu ici. Les objectifs sont
+         * rechargés, une fois.
+         */
+        reloadAfterTurnElsewhere: (): void => {
+          objectives.loadObjectives();
+        },
         /** Recharge les objectifs dès que l'outil accepté (`answered` : la réponse de l'API à l'accord) a fini de s'exécuter. */
         reloadAfterWrite: rxMethod<{ objectiveId: string; answered: Promise<WorkflowState> }>(
           pipe(

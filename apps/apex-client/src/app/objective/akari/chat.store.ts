@@ -1,9 +1,26 @@
 import { patchState, signalStore, withComputed, withHooks, withMethods, withState } from "@ngrx/signals";
 import { MessageViewModel } from "./chat.models";
 import { SessionStore } from "../../../chore/stores/session.store";
-import { computed, inject } from "@angular/core";
+import { DOCUMENT, computed, inject } from "@angular/core";
 import { rxMethod } from "@ngrx/signals/rxjs-interop";
-import { EMPTY, catchError, concatMap, defer, exhaustMap, from, pipe, switchMap, takeWhile, tap, throwError, timer } from "rxjs";
+import {
+  EMPTY,
+  catchError,
+  concatMap,
+  defer,
+  distinctUntilChanged,
+  exhaustMap,
+  from,
+  fromEvent,
+  map,
+  pipe,
+  startWith,
+  switchMap,
+  takeWhile,
+  tap,
+  throwError,
+  timer,
+} from "rxjs";
 import { tapResponse } from "@ngrx/operators";
 import { akariJournal, akariStatusLine } from "./activity.mapper";
 import { CREATE_STAGE_TOOL, CREATE_TASK_TOOL, MessageMapper } from "./message.mapper";
@@ -16,6 +33,7 @@ import { AssistantApi } from "../../../chore/api/assistant.api";
 import { ApiError, akariQuotaOf, errorCodeOf, isUnknownOutcome, retryWhileTransient } from "../../../chore/api/api-error";
 import { FAILURE_REPORTS } from "../../../chore/constants/messages.constante";
 import type {
+  AssistantEvent,
   RegisteredMessage,
   ToolCall,
   WorkflowActivity,
@@ -61,7 +79,10 @@ const initialState: ChatState = {
 
 const WRITE_TOOLS = new Set<string>([CREATE_STAGE_TOOL, CREATE_TASK_TOOL]);
 
-/** L'intervalle d'interrogation de l'état du workflow pendant un tour (l'API ne pousse rien). */
+/**
+ * L'intervalle d'interrogation de l'état du workflow pendant un tour. Le flux de l'assistant annonce la réponse
+ * d'Akari, pas l'état : ce que fait Akari, une demande d'accord et une panne ne se lisent qu'en l'interrogeant.
+ */
 export const AKARI_POLL_INTERVAL = 1000;
 
 /**
@@ -163,6 +184,10 @@ export function answerFailureReport(error: unknown): string | null {
  * La conversation avec Akari sur un objectif. Le workflow d'Akari tourne sur le serveur (Apex Brain) :
  * l'écran envoie un message ou sa réponse à une demande d'accord, puis interroge l'état chaque seconde
  * jusqu'au repos (prêt, ou en attente d'un accord).
+ *
+ * Tant que l'écran est ouvert et l'onglet visible, il suit aussi le flux de l'assistant (AssistantApi.events) :
+ * la réponse d'Akari est lue dès qu'elle est annoncée, et un tour joué ailleurs (un autre onglet, un autre
+ * appareil) arrive ici, avec ce qu'Akari y a ajouté. Le flux est un confort : sans lui, tout marche comme avant.
  */
 export const ChatStore = signalStore(
   withState<ChatState>(initialState),
@@ -186,11 +211,20 @@ export const ChatStore = signalStore(
     // Fourni par la coque (comme ObjectiveStore) : le rechargement après une écriture acceptée survit au
     // départ de l'écran Akari, que ChatStore quitte avec lui.
     akariWrites = inject(AkariWritesStore),
-    annonces = inject(AnnoncesStore)
+    annonces = inject(AnnoncesStore),
+    document = inject(DOCUMENT)
   )=> {
     // La panne de tour déjà connue (lastError.at) : l'état la rend jusqu'au message suivant, seule une
     // panne nouvelle est signalée.
     let knownErrorAt: string | null = null;
+
+    // Un tour, ou un bout de tour, s'est joué ailleurs (un autre onglet, un autre appareil) : cette page n'a
+    // pas vu le message de la personne, ni ce qu'Akari a ajouté avec son accord. À la fin du tour, la
+    // conversation et les objectifs sont relus.
+    let playedElsewhere = false;
+
+    // L'objectif dont le flux a déjà été ouvert : une nouvelle ouverture suit une coupure.
+    let streamOpenedFor: string | null = null;
 
     // La conversation, avec quelques nouveaux essais en cas de panne passagère (réseau, serveur qui se réveille).
     const readConversation = (objectiveId: string) =>
@@ -316,17 +350,28 @@ export const ChatStore = signalStore(
         pendingToolCall: awaitingPermission ? state.pendingToolCall : null,
       });
 
-      if (state.lastRegisteredMessage) {
-        const added = upsertRegisteredMessage(state.lastRegisteredMessage);
-        if (added?.sender === "assistant" && wasRunning) {
-          annonces.annoncer(AKARI_REPLIED);
-        }
+      const added = state.lastRegisteredMessage ? upsertRegisteredMessage(state.lastRegisteredMessage) : null;
+      // Une réponse d'Akari arrivée pendant un tour, ou alors que cette page le croyait au repos (un tour joué
+      // ailleurs) ; pas le dernier message d'une conversation qu'on ouvre.
+      if (added?.sender === "assistant" && (wasRunning || previous === "ready")) {
+        annonces.annoncer(AKARI_REPLIED);
       }
 
-      if (wasRunning && state.status === "ready") {
+      // Cette page croyait Akari au repos, et un tour est en cours ou un message est arrivé : il s'est joué
+      // ailleurs. (Un tour trouvé en cours à l'ouverture de l'écran n'en est pas un : la conversation et les
+      // objectifs viennent d'être lus, et la suite se joue ici.)
+      if (previous === "ready" && (state.status !== "ready" || added !== null)) playedElsewhere = true;
+
+      if (state.status === "ready") {
         // Le tour s'est arrêté sur une panne (IA indisponible…) : la personne peut réessayer.
-        if (newError) annonces.signaler(AKARI_REPORTS.turnInterrupted);
-        if (store.messages().some((message) => isTemporaryId(message.id))) refreshHistory(state.objectiveId);
+        if (wasRunning && newError) annonces.signaler(AKARI_REPORTS.turnInterrupted);
+        if (playedElsewhere) {
+          playedElsewhere = false;
+          refreshHistory(state.objectiveId);
+          akariWrites.reloadAfterTurnElsewhere();
+        } else if (wasRunning && store.messages().some((message) => isTemporaryId(message.id))) {
+          refreshHistory(state.objectiveId);
+        }
       }
     };
 
@@ -345,6 +390,54 @@ export const ChatStore = signalStore(
               console.error(error);
               annonces.signaler(akariFailureReport(AKARI_REPORTS.startConversation, errorCodeOf(error)));
               patchState(store, { isStreaming: false, activity: null });
+              return EMPTY;
+            })
+          )
+        )
+      )
+    );
+
+    // Ce que l'API annonce en direct pour l'objectif ouvert.
+    const onAssistantEvent = (objectiveId: string, event: AssistantEvent) => {
+      if (store.objectiveId?.() !== objectiveId) return;
+
+      if (event.type === "connected") {
+        // À la première ouverture, l'état vient d'être lu (initWorkflow). Après une coupure, ou au retour sur
+        // l'onglet, ce que l'API a annoncé entre-temps est perdu : l'état est relu.
+        const reopened = streamOpenedFor === objectiveId;
+        streamOpenedFor = objectiveId;
+        if (reopened) watchWorkflowState(objectiveId);
+        return;
+      }
+
+      // Akari a répondu. Déjà affichée : l'interrogation l'a lue avant que l'annonce n'arrive.
+      if (store.messages().some((message) => message.id === event.replyMessageId)) return;
+      // Cette page ne suivait pas ce tour jusqu'au bout : elle croyait Akari au repos (le tour s'est joué
+      // ailleurs), ou attendait un accord (donné ailleurs).
+      if (store.workflowStatus() !== "processing") playedElsewhere = true;
+      // L'état est déjà à jour : il est lu tout de suite, sans attendre la prochaine interrogation.
+      watchWorkflowState(objectiveId);
+    };
+
+    // L'onglet est à l'écran (true), ou caché (false).
+    const tabVisible = () =>
+      fromEvent(document, "visibilitychange").pipe(
+        startWith(null),
+        map(() => document.visibilityState !== "hidden"),
+        distinctUntilChanged()
+      );
+
+    // Suit le flux de l'assistant pour l'objectif ouvert, tant que l'onglet est visible : un onglet caché ferme
+    // sa connexion, et la rouvre au retour (l'état est alors relu). Le flux se termine seul si l'objectif n'a pas
+    // de conversation ou si la session prend fin ; ses pannes ne sont jamais signalées.
+    const followEvents = rxMethod<string>(
+      pipe(
+        switchMap((objectiveId) =>
+          tabVisible().pipe(
+            switchMap((visible) => (visible ? assistant.events(objectiveId) : EMPTY)),
+            tap((event) => onAssistantEvent(objectiveId, event)),
+            catchError((error) => {
+              console.error(error);
               return EMPTY;
             })
           )
@@ -391,6 +484,8 @@ export const ChatStore = signalStore(
             }),
             catchError((error) => {
               console.error(error);
+              // La demande avait déjà sa réponse : elle a été donnée ailleurs, cette page n'a pas vu la suite.
+              if (errorCodeOf(error) === "NO_PENDING_PERMISSION") playedElsewhere = true;
               // L'état est relu : une demande qui n'a pas reçu la réponse revient à l'écran.
               const report = answerFailureReport(error);
               if (report) annonces.signaler(report);
@@ -409,8 +504,11 @@ export const ChatStore = signalStore(
      */
     initWorkflow: (objectiveId: string) => {
       patchState(store, { objectiveId, workflowStatus: null, activity: null, pendingToolCall: null, draft: "", quotaRefusal: null });
+      playedElsewhere = false;
+      streamOpenedFor = null;
       forgetQuotaRefusalAt(null);
       watchWorkflowState(objectiveId);
+      followEvents(objectiveId);
     },
     /** Ce que la personne écrit dans la zone de réponse (e-conversation la vide après un envoi). */
     writeDraft: (draft: string) => {
@@ -476,6 +574,8 @@ export const ChatStore = signalStore(
               }
               // Refusé : le message n'a pas été pris en compte.
               const code = errorCodeOf(error);
+              // Un tour est déjà en cours, lancé ailleurs : cette page n'en a rien vu.
+              if (code === "WORKFLOW_BUSY") playedElsewhere = true;
               if (isAccountRefusal(code)) {
                 // Ni panne ni souci de connexion : Akari le dit lui-même dans le fil, avec la limite que le
                 // serveur a rendue. Le fil n'est pas lu à voix haute : la phrase est aussi annoncée.
