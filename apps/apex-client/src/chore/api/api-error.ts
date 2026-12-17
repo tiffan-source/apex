@@ -1,5 +1,6 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { type MonoTypeOperatorFunction, type Observable, firstValueFrom, retry, throwError, timer } from 'rxjs';
+import type { AkariQuotaDetails, AkariQuotaWindow } from './api.models';
 
 /** Le serveur n'a pas répondu : pas de réseau, adresse injoignable, ou réponse bloquée par le navigateur. */
 export const NETWORK_ERROR = 'NETWORK_ERROR';
@@ -24,7 +25,13 @@ export class ApiError extends Error {
     /** Le statut HTTP ; 0 quand le serveur n'a pas répondu. */
     readonly status: number,
     message: string,
+    /** Les champs refusés par la validation : `details` quand l'API le rend en liste. */
     readonly details: readonly ApiErrorDetail[] = [],
+    /**
+     * Le détail du refus quand l'API le rend en objet (`AKARI_QUOTA_EXCEEDED` : la limite, l'usage, la fenêtre).
+     * Tel que reçu : chaque lecteur vérifie ce qu'il y prend (akariQuotaOf).
+     */
+    readonly data: Readonly<Record<string, unknown>> | null = null,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -55,7 +62,8 @@ export function toApiError(error: unknown): ApiError {
     const body = errorBodyOf(error.error)?.error;
     if (body && typeof body.code === 'string') {
       const details = Array.isArray(body.details) ? (body.details as ApiErrorDetail[]) : [];
-      return new ApiError(body.code, error.status, typeof body.message === 'string' ? body.message : '', details);
+      const data = isRecord(body.details) ? body.details : null;
+      return new ApiError(body.code, error.status, typeof body.message === 'string' ? body.message : '', details, data);
     }
     return new ApiError(UNKNOWN_ERROR, error.status, error.message);
   }
@@ -63,9 +71,30 @@ export function toApiError(error: unknown): ApiError {
   return new ApiError(UNKNOWN_ERROR, 0, error instanceof Error ? error.message : String(error));
 }
 
+/** Un objet JSON (ni liste, ni null). */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 /** Le code d'une erreur de l'API, ou undefined pour toute autre erreur. */
 export function errorCodeOf(error: unknown): string | undefined {
   return error instanceof ApiError ? error.code : undefined;
+}
+
+const AKARI_QUOTA_WINDOWS: readonly string[] = ['total', 'day', 'month'] satisfies AkariQuotaWindow[];
+
+/**
+ * Le détail d'un refus `AKARI_QUOTA_EXCEEDED` : la limite, l'usage, la fenêtre et le moment où elle se relève.
+ * Null pour toute autre erreur, ou quand l'API n'a pas rendu le détail attendu : l'écran dit alors le refus sans
+ * chiffres, plutôt que d'en deviner.
+ */
+export function akariQuotaOf(error: unknown): AkariQuotaDetails | null {
+  if (!(error instanceof ApiError) || error.code !== 'AKARI_QUOTA_EXCEEDED' || !error.data) return null;
+  const { limit, used, window: quotaWindow, resetsAt } = error.data;
+  const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0;
+  if (!isCount(limit) || !isCount(used)) return null;
+  if (typeof quotaWindow !== 'string' || !AKARI_QUOTA_WINDOWS.includes(quotaWindow)) return null;
+  return { limit, used, window: quotaWindow as AkariQuotaWindow, resetsAt: typeof resetsAt === 'string' ? resetsAt : null };
 }
 
 /**

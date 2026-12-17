@@ -224,4 +224,22 @@ export type WorkflowState = {
   lastError: { code: string; step: string; at: string } | null;
 };
 
+/** La fenêtre d'une règle de quota d'Akari : depuis toujours, ou par jour ou par mois calendaire (en UTC). */
+export type AkariQuotaWindow = 'total' | 'day' | 'month';
+
+/**
+ * Le détail du refus `AKARI_QUOTA_EXCEEDED` (403 de POST …/assistant/messages ; apex-brain, ADR 0009) : la règle
+ * la plus généreuse des rôles de la personne, et ce qu'elle a déjà consommé. Seul compte un tour réussi, c'est-à-dire
+ * un message auquel Akari a répondu. Aucune route ne rend le quota restant : le client ne l'apprend qu'ici.
+ */
+export type AkariQuotaDetails = {
+  /** Le nombre de messages que la règle permet sur sa fenêtre. */
+  limit: number;
+  /** Ceux qui ont déjà eu leur réponse sur cette fenêtre. */
+  used: number;
+  window: AkariQuotaWindow;
+  /** Le début de la fenêtre suivante (ISO 8601, en UTC) ; null pour `total`, qui ne se relève pas. */
+  resetsAt: string | null;
+};
+
 // #endregion
