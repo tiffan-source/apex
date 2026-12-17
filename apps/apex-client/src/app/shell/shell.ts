@@ -24,7 +24,7 @@ import { filter } from 'rxjs';
 import { EBouton } from '@empreinte-studio/angular/bouton';
 import { type PreferenceTheme, Theme } from '@empreinte-studio/angular/core';
 import { EInitiale } from '@empreinte-studio/angular/initiale';
-import { type ElementMenu, EMenu } from '@empreinte-studio/angular/menu';
+import { EMenu, type EntreeMenu } from '@empreinte-studio/angular/menu';
 import { ELienEvitement, ELienNav, EMarque } from '@empreinte-studio/angular/navigation';
 import { ENote, ENoteActions } from '@empreinte-studio/angular/note';
 import { AnnoncesStore } from '../../chore/stores/annonces.store';
@@ -33,12 +33,19 @@ import { AkariWritesStore } from '../../chore/stores/akari-writes.store';
 import { SessionStore } from '../../chore/stores/session.store';
 import { accountLabel } from '../../chore/mapper/person.mapper';
 
-/** Les choix du menu « Réglages » (cahier, § 8). */
+/** Les choix de thème du menu « Réglages » (cahier, § 8). */
 export const THEME_CHOICES: readonly { readonly valeur: PreferenceTheme; readonly libelle: string }[] = [
   { valeur: 'jour', libelle: 'Thème Jour' },
   { valeur: 'nuit', libelle: 'Thème Nuit' },
   { valeur: 'systeme', libelle: "Comme l'appareil" },
 ];
+
+/** La dernière entrée du menu « Réglages », après un séparateur : quitter sa session. */
+export const LOGOUT = 'deconnexion';
+export const LOGOUT_LABEL = 'Me déconnecter';
+
+/** Ce que le menu « Réglages » rend : un thème, ou la déconnexion. */
+export type Setting = PreferenceTheme | typeof LOGOUT;
 
 /** Ce qui suit le libellé de l'entrée retenue, pour qu'elle se lise (e-menu ne marque pas son choix). */
 export const CHOSEN_SUFFIX = ' · choisi';
@@ -131,17 +138,38 @@ export class Shell {
    */
   protected readonly account = computed(() => accountLabel(this.session.roles()));
 
-  /** Les entrées du menu « Réglages » ; celle qui est retenue porte une coche et « · choisi ». */
-  protected readonly settings = computed<ElementMenu<PreferenceTheme>[]>(() => {
+  /**
+   * Les entrées du menu « Réglages » : les thèmes (celui qui est retenu porte une coche et « · choisi »), puis,
+   * après un séparateur, « Me déconnecter ».
+   */
+  protected readonly settings = computed<EntreeMenu<Setting>[]>(() => {
     const chosen = this.theme.preference();
-    return THEME_CHOICES.map(({ valeur, libelle }) =>
-      valeur === chosen ? { valeur, libelle: libelle + CHOSEN_SUFFIX, icone: 'coche' } : { valeur, libelle },
-    );
+    return [
+      ...THEME_CHOICES.map(({ valeur, libelle }) =>
+        valeur === chosen ? { valeur, libelle: libelle + CHOSEN_SUFFIX, icone: 'coche' } : { valeur, libelle },
+      ),
+      { separateur: true },
+      { valeur: LOGOUT, libelle: LOGOUT_LABEL },
+    ];
   });
 
-  protected chooseTheme(preference: PreferenceTheme): void {
+  /** Un choix dans « Réglages » : un thème, ou la déconnexion. */
+  protected choose(setting: Setting): void {
+    if (setting === LOGOUT) this.logOut();
+    else this.chooseTheme(setting);
+  }
+
+  private chooseTheme(preference: PreferenceTheme): void {
     this.theme.definir(preference);
     this.annonces.annoncer(THEME_ANNOUNCEMENTS[preference]);
+  }
+
+  /**
+   * « Me déconnecter » : SessionStore ferme la session du serveur puis celle du navigateur ; la personne retourne
+   * alors à la connexion (provideSessionEndRedirect), et la coque part avec ses objectifs.
+   */
+  private logOut(): void {
+    void this.session.logout();
   }
 
   /**

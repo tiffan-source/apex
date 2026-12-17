@@ -4,6 +4,7 @@ import { AuthApi } from '../api/auth.api';
 import { ApiSession } from '../api/api-session';
 import { UNKNOWN_ERROR, errorCodeOf } from '../api/api-error';
 import type { ApiRole, ApiUser, SignedInResponse } from '../api/api.models';
+import { SESSION_ANNOUNCEMENTS } from '../constants/messages.constante';
 import { AnnoncesStore } from './annonces.store';
 import { withRequestStatus } from './utils/loading-feature';
 
@@ -40,6 +41,26 @@ const NO_ROLE: readonly ApiRole[] = [];
  * ne doit pas l'épuiser.
  */
 export const ROLES_RENEWAL_PAUSE_MS = 60_000;
+
+/**
+ * Le temps laissé au serveur pour fermer sa session quand la personne se déconnecte. Passé ce délai (serveur
+ * endormi, réseau coupé), la session du navigateur se ferme quand même : personne n'attend pour partir.
+ */
+export const LOGOUT_WAIT_MS = 4_000;
+
+/** Attend que `work` aboutisse ou non, `milliseconds` au plus. Ne lance jamais. */
+const settledWithin = (work: Promise<unknown>, milliseconds: number) =>
+  new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, milliseconds);
+    const done = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    work.then(done, (error: unknown) => {
+      console.error(error);
+      done();
+    });
+  });
 
 /** Les mêmes rôles, quel que soit leur ordre. */
 export function sameRoles(a: readonly ApiRole[], b: readonly ApiRole[]): boolean {
@@ -92,6 +113,9 @@ export const SessionStore = signalStore(
     // Le dernier renouvellement demandé pour relire les rôles (renewRoles).
     let rolesRenewedAt = Number.NEGATIVE_INFINITY;
 
+    // La déconnexion en cours : un second geste attend la même.
+    let loggingOut: Promise<void> | null = null;
+
     return {
       /** Le compte a ce rôle, d'après sa dernière session. */
       hasRole: (role: ApiRole): boolean => store.roles().includes(role),
@@ -117,6 +141,26 @@ export const SessionStore = signalStore(
       /** Ferme la session : plus aucun jeton n'est envoyé, la personne n'est plus connectée. */
       clearSession: () => {
         apiSession.close();
+      },
+      /**
+       * « Me déconnecter ». La session du serveur d'abord (POST /v2/auth/logout : son jeton de renouvellement ne
+       * vaut plus), puis celle du navigateur, quoi que le serveur ait répondu : un refus, une panne ou un
+       * serveur lent (LOGOUT_WAIT_MS) ne retiennent personne. provideSessionEndRedirect ramène alors à la
+       * connexion, dans cet onglet comme dans les autres. Si une autre personne s'est connectée entre-temps
+       * dans un autre onglet, sa session ne se ferme pas.
+       */
+      logout: (): Promise<void> => {
+        loggingOut ??= (async () => {
+          const owner = apiSession.ownerId();
+          if (owner === null) return;
+          await settledWithin(auth.logout(), LOGOUT_WAIT_MS);
+          if (apiSession.ownerId() !== owner) return;
+          apiSession.close();
+          annonces.annoncer(SESSION_ANNOUNCEMENTS.loggedOut);
+        })().finally(() => {
+          loggingOut = null;
+        });
+        return loggingOut;
       },
       login: async (input: LoginInput) => {
         patchState(store, { requestStatus: 'pending' });

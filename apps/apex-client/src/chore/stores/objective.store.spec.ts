@@ -159,6 +159,7 @@ async function setup(
   api.renameObjective.mockImplementation(async (id: string, title: string) => ({ ...savedObjective(id), title }));
   api.clarifyObjective.mockImplementation(async (id: string, body: { description?: string; why?: string }) => ({ ...savedObjective(id), ...body }));
   api.setObjectiveDeadline.mockImplementation(async (id: string, dueDate: string) => ({ ...savedObjective(id), dueDate }));
+  api.removeObjectiveDeadline.mockImplementation(async (id: string) => ({ ...savedObjective(id), dueDate: null }));
   return { store, annonces, announce, api, session };
 }
 
@@ -249,6 +250,114 @@ describe('ObjectiveStore', () => {
       expect(t.api.clarifyObjective.mock.calls).toEqual([['semi', { description: '' }]]);
       expect(t.api.renameObjective).not.toHaveBeenCalled();
       expect(t.api.setObjectiveDeadline).not.toHaveBeenCalled();
+    });
+
+    describe('une échéance déjà posée', () => {
+      const DUE = '2027-05-04T00:00:00.000Z';
+      async function dated() {
+        TestBed.resetTestingModule();
+        const loaded = structuredClone(LOADED);
+        loaded.objectives[0] = { ...loaded.objectives[0], dueDate: DUE };
+        loaded.objectives[1] = { ...loaded.objectives[1], dueDate: DUE };
+        return setup(loaded);
+      }
+      const dueDateOf = (t: Awaited<ReturnType<typeof setup>>, id: string) => t.store.objectives().find((item) => item.id === id)?.dueDate;
+
+      it('retirée (null) : removeObjectiveDeadline part, et rien d’autre', async () => {
+        const t = await dated();
+        const reads = t.api.objectiveTree.mock.calls.length;
+
+        t.store.editObjective({ id: 'semi', title: 'Semi-marathon', dueDate: null });
+        // À l'écran tout de suite, avant la réponse de l'API.
+        expect(dueDateOf(t, 'semi')).toBe('');
+        await settle();
+
+        expect(t.api.removeObjectiveDeadline.mock.calls).toEqual([['semi']]);
+        expect(t.api.setObjectiveDeadline).not.toHaveBeenCalled();
+        expect(t.api.renameObjective).not.toHaveBeenCalled();
+        expect(t.api.clarifyObjective).not.toHaveBeenCalled();
+        expect(dueDateOf(t, 'semi')).toBe('');
+        expect(t.announce).toHaveBeenCalledWith(SUCCESS_ANNOUNCEMENTS.objectiveSaved, 'polite');
+        // Accepté : l'arbre n'est pas relu (ADR 0001).
+        expect(t.api.objectiveTree).toHaveBeenCalledTimes(reads);
+      });
+
+      it('l’échéance d’une étape se retire de la même façon', async () => {
+        const t = await dated();
+        t.store.editObjective({ id: 'endurance', title: 'Endurance', dueDate: null });
+        await settle();
+        expect(t.api.removeObjectiveDeadline.mock.calls).toEqual([['endurance']]);
+        expect(dueDateOf(t, 'endurance')).toBe('');
+        expect(dueDateOf(t, 'semi')).toBe(DUE);
+      });
+
+      it('absente du geste : elle reste, et aucune commande ne part pour elle', async () => {
+        const t = await dated();
+        t.store.editObjective({ id: 'semi', title: 'Semi en mai' });
+        await settle();
+        expect(t.api.renameObjective).toHaveBeenCalledWith('semi', 'Semi en mai');
+        expect(t.api.setObjectiveDeadline).not.toHaveBeenCalled();
+        expect(t.api.removeObjectiveDeadline).not.toHaveBeenCalled();
+        expect(dueDateOf(t, 'semi')).toBe(DUE);
+      });
+
+      it('changée : setObjectiveDeadline part, pas le retrait', async () => {
+        const t = await dated();
+        const later = new Date('2027-06-01T00:00:00.000Z');
+        t.store.editObjective({ id: 'semi', title: 'Semi-marathon', dueDate: later });
+        await settle();
+        expect(t.api.setObjectiveDeadline.mock.calls).toEqual([['semi', later.toISOString()]]);
+        expect(t.api.removeObjectiveDeadline).not.toHaveBeenCalled();
+      });
+
+      it('renommer, préciser, puis retirer l’échéance : dans cet ordre', async () => {
+        const t = await dated();
+        t.store.editObjective({ id: 'semi', title: 'Semi en mai', description: 'Sans date', dueDate: null });
+        await settle();
+        const order = (route: { mock: { invocationCallOrder: number[] } }) => route.mock.invocationCallOrder[0];
+        expect(order(t.api.renameObjective)).toBeLessThan(order(t.api.clarifyObjective));
+        expect(order(t.api.clarifyObjective)).toBeLessThan(order(t.api.removeObjectiveDeadline));
+      });
+
+      it('un retrait refusé : l’échéance revient, le nouveau nom reste, et une note le dit', async () => {
+        const t = await dated();
+        t.api.removeObjectiveDeadline.mockRejectedValueOnce(ko('TOO_MANY_REQUESTS'));
+
+        t.store.editObjective({ id: 'semi', title: 'Semi en mai', dueDate: null });
+        await settle();
+
+        expect(t.store.objectives().find((item) => item.id === 'semi')).toMatchObject({ title: 'Semi en mai', dueDate: DUE });
+        expect(t.annonces.signalement()).toBe(FAILURE_REPORTS.tooManyRequests);
+      });
+
+      it('un retrait resté sans réponse : l’arbre est relu, une fois', async () => {
+        const t = await dated();
+        const reads = t.api.objectiveTree.mock.calls.length;
+        t.api.removeObjectiveDeadline.mockRejectedValueOnce(ko('NETWORK_ERROR'));
+
+        t.store.editObjective({ id: 'semi', title: 'Semi-marathon', dueDate: null });
+        await settle();
+
+        expect(t.api.objectiveTree).toHaveBeenCalledTimes(reads + 1);
+      });
+
+      it('l’objectif effacé ailleurs (404) quitte l’écran', async () => {
+        const t = await dated();
+        t.api.removeObjectiveDeadline.mockRejectedValueOnce(ko('OBJECTIVE_NOT_FOUND'));
+
+        t.store.editObjective({ id: 'endurance', title: 'Endurance', dueDate: null });
+        await settle();
+
+        expect(t.store.objectives().map((item) => item.id)).toEqual(['semi']);
+        expect(t.annonces.signalement()).toBe(FAILURE_REPORTS.objectiveNotFound);
+      });
+    });
+
+    it('sans échéance, en retirer une n’envoie rien', async () => {
+      s.store.editObjective({ id: 'semi', title: 'Semi-marathon', dueDate: null });
+      await settle();
+      expect(s.api.removeObjectiveDeadline).not.toHaveBeenCalled();
+      expect(s.api.setObjectiveDeadline).not.toHaveBeenCalled();
     });
 
     it('un pas modifié de tout : renommer, reprioriser, puis déplacer, dans cet ordre', async () => {

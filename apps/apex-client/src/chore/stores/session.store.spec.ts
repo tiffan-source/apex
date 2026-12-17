@@ -8,11 +8,13 @@ import { ApiSession, SESSION_STORAGE_KEY } from '../api/api-session';
 import { AuthApi } from '../api/auth.api';
 import type { ApiRole, SignedInResponse } from '../api/api.models';
 import { AnnoncesStore } from './annonces.store';
-import { EMAIL_CONFIRMATION_REQUIRED, ROLES_RENEWAL_PAUSE_MS, SessionStore, sameRoles } from './session.store';
+import { EMAIL_CONFIRMATION_REQUIRED, LOGOUT_WAIT_MS, ROLES_RENEWAL_PAUSE_MS, SessionStore, sameRoles } from './session.store';
+import { SESSION_ANNOUNCEMENTS, voiceIssues } from '../constants/messages.constante';
 
 /*
  * La personne connectée, tirée de la session de l'API : reprise à l'ouverture sans attendre le serveur,
- * connexion et création de compte par l'API, codes d'erreur gardés pour l'écran de connexion, rôles du compte.
+ * connexion et création de compte par l'API, codes d'erreur gardés pour l'écran de connexion, rôles du compte,
+ * déconnexion.
  */
 
 const LEA = { id: 'u1', name: 'Léa Martin', email: 'lea@exemple.com' };
@@ -28,14 +30,15 @@ const renewedWith = (roles: ApiRole[], token = 'a2'): SignedInResponse => ({
 const REFRESH_URL = 'https://api.test/v2/auth/refresh';
 
 function setup() {
-  const auth = { login: vi.fn(), register: vi.fn() };
+  const auth = { login: vi.fn(), register: vi.fn(), logout: vi.fn(async () => undefined) };
+  const announce = vi.fn().mockResolvedValue(undefined);
   TestBed.configureTestingModule({
     providers: [
       { provide: API_URL, useValue: 'https://api.test' },
       provideHttpClient(),
       provideHttpClientTesting(),
       { provide: AuthApi, useValue: auth },
-      { provide: LiveAnnouncer, useValue: { announce: vi.fn().mockResolvedValue(undefined) } },
+      { provide: LiveAnnouncer, useValue: { announce } },
     ],
   });
   return {
@@ -44,6 +47,8 @@ function setup() {
     annonces: TestBed.inject(AnnoncesStore),
     httpMock: TestBed.inject(HttpTestingController),
     auth,
+    /** Ce qui est dit aux lecteurs d'écran. */
+    announce,
   };
 }
 
@@ -295,5 +300,120 @@ describe('SessionStore : relire les rôles (renewRoles)', () => {
     await settle();
     httpMock.expectOne(REFRESH_URL).flush(renewedWith(['standard', 'premium'], 'a3'));
     expect(await later).toBe(true);
+  });
+});
+
+describe('SessionStore : « Me déconnecter »', () => {
+  const signedIn = () => localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(SIGNED_IN));
+
+  it('ferme la session du serveur, puis celle du navigateur, et le dit', async () => {
+    signedIn();
+    const { store, apiSession, auth, announce } = setup();
+    // Le serveur ferme sa session avec le jeton de la personne : celle du navigateur est encore ouverte.
+    let openDuringCall: boolean | undefined;
+    auth.logout.mockImplementation(async () => {
+      openDuringCall = apiSession.current() !== null;
+    });
+
+    await store.logout();
+
+    expect(auth.logout).toHaveBeenCalledTimes(1);
+    expect(openDuringCall).toBe(true);
+    expect(store.isAuthenticated()).toBe(false);
+    expect(store.currentUser()).toBeNull();
+    expect(store.roles()).toEqual([]);
+    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
+    expect(announce).toHaveBeenCalledWith(SESSION_ANNOUNCEMENTS.loggedOut, 'polite');
+  });
+
+  it.each([
+    ['le serveur refuse (401)', new ApiError('UNAUTHENTICATED', 401, 'Authentication required')],
+    ['le serveur ne répond pas', new ApiError('NETWORK_ERROR', 0, 'Failed to fetch')],
+    ['le serveur est en panne (500)', new ApiError('INTERNAL_ERROR', 500, 'Internal error')],
+  ])('%s : la session du navigateur se ferme quand même', async (_, failure) => {
+    signedIn();
+    const { store, auth, announce } = setup();
+    auth.logout.mockRejectedValue(failure);
+
+    await expect(store.logout()).resolves.toBeUndefined();
+
+    expect(store.isAuthenticated()).toBe(false);
+    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
+    expect(announce).toHaveBeenCalledWith(SESSION_ANNOUNCEMENTS.loggedOut, 'polite');
+  });
+
+  it('un serveur lent ne retient personne : passé le délai, la session du navigateur se ferme', async () => {
+    vi.useFakeTimers();
+    try {
+      signedIn();
+      const { store, auth } = setup();
+      auth.logout.mockReturnValue(new Promise<undefined>(() => undefined));
+
+      const leaving = store.logout();
+      await vi.advanceTimersByTimeAsync(LOGOUT_WAIT_MS - 1);
+      expect(store.isAuthenticated()).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await leaving;
+      expect(store.isAuthenticated()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('deux gestes à la suite : une seule déconnexion', async () => {
+    signedIn();
+    const { store, auth, announce } = setup();
+    let answer: () => void = () => undefined;
+    auth.logout.mockReturnValue(new Promise<undefined>((resolve) => (answer = () => resolve(undefined))));
+
+    const first = store.logout();
+    const second = store.logout();
+    expect(second).toBe(first);
+    answer();
+    await Promise.all([first, second]);
+
+    expect(auth.logout).toHaveBeenCalledTimes(1);
+    expect(announce).toHaveBeenCalledTimes(1);
+  });
+
+  it('sans session : rien ne part, rien n’est dit', async () => {
+    const { store, auth, announce } = setup();
+    await store.logout();
+    expect(auth.logout).not.toHaveBeenCalled();
+    expect(announce).not.toHaveBeenCalled();
+  });
+
+  it('une autre personne s’est connectée entre-temps dans un autre onglet : sa session reste ouverte', async () => {
+    signedIn();
+    const { store, apiSession, auth, announce } = setup();
+    let answer: () => void = () => undefined;
+    auth.logout.mockReturnValue(new Promise<undefined>((resolve) => (answer = () => resolve(undefined))));
+
+    const leaving = store.logout();
+    apiSession.open({ user: { id: 'u2', name: 'Noé', email: 'noe@exemple.com', roles: ['standard'] }, session: SIGNED_IN.session });
+    answer();
+    await leaving;
+
+    expect(store.currentUser()?.id).toBe('u2');
+    expect(announce).not.toHaveBeenCalled();
+  });
+
+  it('après une reconnexion, une nouvelle déconnexion est possible', async () => {
+    signedIn();
+    const { store, auth } = setup();
+    await store.logout();
+    auth.login.mockResolvedValue(SIGNED_IN);
+    await store.login({ email: 'lea@exemple.com', password: 'secret1' });
+    expect(store.isAuthenticated()).toBe(true);
+
+    await store.logout();
+    expect(auth.logout).toHaveBeenCalledTimes(2);
+    expect(store.isAuthenticated()).toBe(false);
+  });
+
+  it('parle comme Empreinte, sans accorder la personne', () => {
+    expect(SESSION_ANNOUNCEMENTS.loggedOut).toBe('Ta session est fermée.');
+    expect(voiceIssues(SESSION_ANNOUNCEMENTS.loggedOut)).toEqual([]);
   });
 });

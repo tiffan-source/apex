@@ -24,8 +24,8 @@ Le détail est dans `docs/features/migration-empreinte.md`, § 11.
 - [x] Le client appelle l'API d'Apex Brain : plus de librairie métier ni d'accès direct à Supabase, Firebase ou Gemini
 - [x] `findObjectiveWithASpecificTaskId`, ordre du chargement, codes d'erreur de l'authentification, tour d'Akari bloqué : corrigés dans le serveur
 - [x] Les longueurs de l'API (200 caractères pour un nom, 5 000 pour une description ou un pourquoi) arrêtent la saisie dans les formulaires
-- [] Déconnexion : `POST /v2/auth/logout` existe, il manque le geste dans l'interface
-- [] Retirer une échéance : l'API a `removeObjectiveDeadline`, les feuilles « Modifier » l'interdisent encore
+- [x] Déconnexion : « Me déconnecter », dans le menu « Réglages » (`POST /v2/auth/logout`, puis la session du navigateur se ferme)
+- [x] Retirer une échéance : vider « Pour quand » dans les feuilles « Modifier » envoie `removeObjectiveDeadline`
 - [x] Effacer un objectif, une étape ou un pas (`DELETE /v1/objectives/:id`, `DELETE /v1/tasks/:id`) : le geste en trois poids de la maquette « Effacer », sur les composants d'Empreinte 0.6.0
 - [] Cas d'usage manquant : laisser filer (objectif, étape, pas)
 - [x] Plus aucune règle métier dans le client : progression (états d'étape, prochain pas, objectif accompli), quadrant d'un pas et déplacement vers un quadrant retirés

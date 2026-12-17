@@ -220,6 +220,30 @@ describe('AuthApi', () => {
     await expect(call).resolves.toMatchObject({ user: { id: 'u1' } });
   });
 
+  it('logout → POST /v2/auth/logout, sans corps ; la réponse (204) ne rend rien', async () => {
+    const { httpMock, auth } = setup();
+    const call = auth.logout();
+
+    const request = httpMock.expectOne(`${API}/v2/auth/logout`);
+    expect(request.request.method).toBe('POST');
+    expect(request.request.body).toBeNull();
+    request.flush(null, { status: 204, statusText: 'No Content' });
+    await expect(call).resolves.toBeNull();
+  });
+
+  it('une déconnexion refusée donne le code de l’API ; sans réponse, NETWORK_ERROR', async () => {
+    const { httpMock, auth } = setup();
+    const refused = auth.logout();
+    httpMock
+      .expectOne(`${API}/v2/auth/logout`)
+      .flush({ error: { code: 'UNAUTHENTICATED', message: 'Authentication required' } }, { status: 401, statusText: 'Unauthorized' });
+    await expect(refused).rejects.toMatchObject({ code: 'UNAUTHENTICATED', status: 401 });
+
+    const unanswered = auth.logout();
+    httpMock.expectOne(`${API}/v2/auth/logout`).error(new ProgressEvent('error'));
+    await expect(unanswered).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+  });
+
   it('des identifiants refusés donnent INVALID_CREDENTIALS', async () => {
     const { httpMock, auth } = setup();
     const call = auth.login({ email: 'lea@exemple.com', password: 'faux' });

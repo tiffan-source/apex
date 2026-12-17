@@ -11,7 +11,7 @@ import { AnnoncesStore } from '../../chore/stores/annonces.store';
 import { ObjectiveStore } from '../../chore/stores/objective.store';
 import { SessionStore, type UserViewModel } from '../../chore/stores/session.store';
 import type { ApiRole } from '../../chore/api/api.models';
-import { CHOSEN_SUFFIX, Shell, THEME_ANNOUNCEMENTS, THEME_CHOICES } from './shell';
+import { CHOSEN_SUFFIX, LOGOUT, LOGOUT_LABEL, type Setting, Shell, THEME_ANNOUNCEMENTS, THEME_CHOICES } from './shell';
 import { present } from '../../testing/present';
 
 /** Une page de la coque, qui lit ObjectiveStore comme le font les vrais écrans. */
@@ -34,6 +34,7 @@ describe('Shell', () => {
   let announce: ReturnType<typeof vi.fn>;
   let currentUser: ReturnType<typeof signal<UserViewModel | null>>;
   let roles: ReturnType<typeof signal<readonly ApiRole[]>>;
+  let logout: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     try {
@@ -45,6 +46,7 @@ describe('Shell', () => {
     announce = vi.fn().mockResolvedValue(undefined);
     currentUser = signal<UserViewModel | null>(LEA);
     roles = signal<readonly ApiRole[]>(['standard']);
+    logout = vi.fn(async () => undefined);
 
     TestBed.configureTestingModule({
       providers: [
@@ -61,7 +63,7 @@ describe('Shell', () => {
             ],
           },
         ]),
-        { provide: SessionStore, useValue: { currentUser, roles } },
+        { provide: SessionStore, useValue: { currentUser, roles, logout } },
         { provide: LiveAnnouncer, useValue: { announce } },
       ],
     });
@@ -85,8 +87,12 @@ describe('Shell', () => {
       `l'entrée « ${label} »`,
     );
   const menus = (harness: RouterTestingHarness) =>
-    harness.fixture.debugElement.queryAll(By.directive(EMenu)).map((d) => d.componentInstance as EMenu<PreferenceTheme>);
-  const labels = (entries: readonly unknown[]) => (entries as ElementMenu<PreferenceTheme>[]).map((e) => e.libelle);
+    harness.fixture.debugElement.queryAll(By.directive(EMenu)).map((d) => d.componentInstance as EMenu<Setting>);
+  /** Les libellés des entrées d'un menu, sans ses séparateurs. */
+  const labels = (entries: readonly unknown[]) =>
+    (entries as Partial<ElementMenu<Setting>>[]).flatMap((e) => (typeof e.libelle === 'string' ? [e.libelle] : []));
+  /** Les libellés des thèmes : ce qui précède le séparateur. */
+  const themeLabels = (entries: readonly unknown[]) => labels(entries).filter((label) => label !== LOGOUT_LABEL);
 
   describe('la navigation', () => {
     it('affiche la marque « Apex » et une entrée, Objectifs, avec son icône (la matrice attend l’API)', async () => {
@@ -244,7 +250,7 @@ describe('Shell', () => {
 
     it('dit quelle entrée est retenue : Jour au premier lancement', async () => {
       const [menu] = menus(await open());
-      expect(labels(menu.entrees())).toEqual(['Thème Jour · choisi', 'Thème Nuit', "Comme l'appareil"]);
+      expect(themeLabels(menu.entrees())).toEqual(['Thème Jour · choisi', 'Thème Nuit', "Comme l'appareil"]);
       const chosen = (menu.entrees() as ElementMenu<PreferenceTheme>[]).filter((e) => e.icone === 'coche');
       expect(chosen.map((e) => e.valeur)).toEqual(['jour']);
     });
@@ -260,8 +266,9 @@ describe('Shell', () => {
       expect(theme.preference()).toBe('nuit');
       expect(document.documentElement.getAttribute('data-theme')).toBe('nuit');
       expect(announce).toHaveBeenCalledWith('Thème Nuit choisi.', 'polite');
-      expect(labels(desktop.entrees())).toEqual(['Thème Jour', 'Thème Nuit · choisi', "Comme l'appareil"]);
-      expect(labels(mobile.entrees())).toEqual(['Thème Jour', 'Thème Nuit · choisi', "Comme l'appareil"]);
+      expect(themeLabels(desktop.entrees())).toEqual(['Thème Jour', 'Thème Nuit · choisi', "Comme l'appareil"]);
+      expect(themeLabels(mobile.entrees())).toEqual(['Thème Jour', 'Thème Nuit · choisi', "Comme l'appareil"]);
+      expect(logout).not.toHaveBeenCalled();
     });
 
     it('suit l’appareil au choix « Comme l’appareil », depuis le menu mobile', async () => {
@@ -271,7 +278,7 @@ describe('Shell', () => {
       harness.detectChanges();
       expect(TestBed.inject(Theme).preference()).toBe('systeme');
       expect(announce).toHaveBeenCalledWith('Le thème suit ton appareil.', 'polite');
-      expect(labels(mobile.entrees())).toEqual(['Thème Jour', 'Thème Nuit', "Comme l'appareil · choisi"]);
+      expect(themeLabels(mobile.entrees())).toEqual(['Thème Jour', 'Thème Nuit', "Comme l'appareil · choisi"]);
     });
 
     it('déplie le menu au clic et applique l’entrée choisie', async () => {
@@ -285,10 +292,72 @@ describe('Shell', () => {
       await harness.fixture.whenStable();
 
       const items = [...document.querySelectorAll<HTMLElement>('.e-menu__element')];
-      expect(items.map((i) => i.textContent?.trim())).toEqual(['Thème Jour · choisi', 'Thème Nuit', "Comme l'appareil"]);
+      expect(items.map((i) => i.textContent?.trim())).toEqual(['Thème Jour · choisi', 'Thème Nuit', "Comme l'appareil", 'Me déconnecter']);
       items[1].click();
       harness.detectChanges();
       expect(TestBed.inject(Theme).preference()).toBe('nuit');
+    });
+  });
+
+  describe('la déconnexion', () => {
+    it('est la dernière entrée de « Réglages », après un séparateur, dans le bas de la navigation comme sur mobile', async () => {
+      const found = menus(await open());
+      expect(found).toHaveLength(2);
+      for (const menu of found) {
+        const entries = menu.entrees();
+        expect(entries.at(-2)).toEqual({ separateur: true });
+        expect(entries.at(-1)).toEqual({ valeur: LOGOUT, libelle: 'Me déconnecter' });
+        // Un seul séparateur : les thèmes d'un côté, la sortie de l'autre.
+        expect(entries.filter((entry) => 'separateur' in entry)).toHaveLength(1);
+      }
+      expect(LOGOUT_LABEL).toBe('Me déconnecter');
+    });
+
+    it('« Me déconnecter » confie la sortie à SessionStore, sans toucher au thème', async () => {
+      const harness = await open();
+      const [desktop] = menus(harness);
+      desktop.choix.emit(LOGOUT);
+      harness.detectChanges();
+
+      expect(logout).toHaveBeenCalledTimes(1);
+      expect(TestBed.inject(Theme).preference()).toBe('jour');
+      // La coque n'annonce rien elle-même : SessionStore le fait une fois la session fermée.
+      expect(announce).not.toHaveBeenCalled();
+    });
+
+    it('depuis le menu mobile aussi (sous 760px, le bas de la navigation n’est pas affiché)', async () => {
+      const harness = await open();
+      const [, mobile] = menus(harness);
+      mobile.choix.emit(LOGOUT);
+      expect(logout).toHaveBeenCalledTimes(1);
+    });
+
+    it('au clic : le menu se déplie, un filet sépare la sortie des thèmes, et l’entrée déconnecte', async () => {
+      const harness = await open();
+      const trigger = present(
+        shellOf(harness).querySelector<HTMLButtonElement>('.nav-bottom e-menu button[aria-label="Réglages"]'),
+        'le bouton « Réglages »',
+      );
+      trigger.click();
+      harness.detectChanges();
+      await harness.fixture.whenStable();
+
+      const menu = present(document.querySelector<HTMLElement>('.e-menu'), 'le menu déplié');
+      const rows = [...menu.children];
+      const separator = present(menu.querySelector('.e-menu__separateur'), 'le séparateur');
+      const entry = present(
+        [...menu.querySelectorAll<HTMLElement>('.e-menu__element')].find((item) => item.textContent?.trim() === 'Me déconnecter'),
+        "l'entrée « Me déconnecter »",
+      );
+      expect(rows.indexOf(separator)).toBe(rows.length - 2);
+      expect(rows.indexOf(entry)).toBe(rows.length - 1);
+      // Une entrée comme les autres : ni sceau, ni encre douce, ni icône.
+      expect(entry.querySelector('e-icone, svg')).toBeNull();
+
+      entry.click();
+      harness.detectChanges();
+      expect(logout).toHaveBeenCalledTimes(1);
+      expect(TestBed.inject(Theme).preference()).toBe('jour');
     });
   });
 

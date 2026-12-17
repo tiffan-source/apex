@@ -124,8 +124,8 @@ Un tour trouvé en cours à l'ouverture de l'écran n'est pas « joué ailleurs 
 
 Ils ne viennent pas des nouveautés du serveur : ils attendaient leur geste depuis le portage.
 
-- **Déconnexion.** Une entrée « Me déconnecter » dans le menu « Réglages », après un séparateur. Elle appelle `POST /v2/auth/logout`, ferme la session du navigateur même si l'appel n'aboutit pas, puis ramène à la connexion.
-- **Retirer une échéance.** Vider le champ « Pour quand » d'un objectif ou d'une étape envoie `removeObjectiveDeadline`. La phrase « Pour l'instant, un horizon ne se retire pas. » disparaît.
+- **Déconnexion.** « Me déconnecter » est la dernière entrée du menu « Réglages », après un séparateur, dans le bas de la navigation comme sur mobile. `SessionStore.logout()` appelle `POST /v2/auth/logout` avec le jeton de la personne (renouvelé s'il le faut : c'est la session du serveur qui se ferme), puis ferme la session du navigateur, que le serveur ait répondu ou non, au bout de 4 s au plus. `provideSessionEndRedirect` ramène alors à la connexion, dans cet onglet et dans les autres. Si une autre personne s'est connectée entre-temps dans un autre onglet, sa session ne se ferme pas.
+- **Retirer une échéance.** Dans les feuilles « Modifier l'objectif » et « Modifier l'étape », « Pour quand » est facultatif : vider le champ envoie `removeObjectiveDeadline`, et l'aide du champ le dit quand une date est posée. Un champ laissé tel quel n'envoie plus rien pour l'échéance. Une date laissée incomplète n'est pas un champ vidé : le navigateur la signale, la feuille écrit « Cette valeur n'est pas lisible. Vérifie ce que tu as écrit. » et n'enregistre rien. La phrase « Pour l'instant, un horizon ne se retire pas. » a disparu.
 
 ## 5. Les décisions
 

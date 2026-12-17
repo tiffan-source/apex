@@ -23,6 +23,11 @@ export const SUCCESS_ANNOUNCEMENTS = {
   objectiveErased: 'Objectif effacé.',
 } as const;
 
+/** Ce que SessionStore annonce : après « Me déconnecter », la personne arrive sur l'écran de connexion. */
+export const SESSION_ANNOUNCEMENTS = {
+  loggedOut: 'Ta session est fermée.',
+} as const;
+
 /** Les signalements : ce qui n'a pas marché, et quoi faire. */
 export const FAILURE_REPORTS = {
   createObjective: "Je n'ai pas pu enregistrer cet objectif. Vérifie ta connexion, puis réessaie.",

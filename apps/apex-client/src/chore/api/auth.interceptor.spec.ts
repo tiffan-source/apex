@@ -187,6 +187,25 @@ describe('authInterceptor', () => {
     }
   });
 
+  it('la déconnexion part avec le jeton, renouvelé d’abord s’il expire : c’est lui que le serveur ferme', async () => {
+    const fresh = setup(session('a1', 'r1'));
+    void firstValueFrom(fresh.http.post(`${API}/v2/auth/logout`, null));
+    await settle();
+    const direct = fresh.httpMock.expectOne(`${API}/v2/auth/logout`);
+    expect(direct.request.headers.get('Authorization')).toBe('Bearer a1');
+    direct.flush(null, { status: 204, statusText: 'No Content' });
+    fresh.httpMock.verify();
+    TestBed.resetTestingModule();
+    localStorage.clear();
+
+    const expiring = setup(session('a1', 'r1', new Date(Date.now() + REFRESH_MARGIN_MS / 2).toISOString()));
+    void firstValueFrom(expiring.http.post(`${API}/v2/auth/logout`, null));
+    await settle();
+    expiring.httpMock.expectOne(`${API}/v2/auth/refresh`).flush(session('a2', 'r2'));
+    await settle();
+    expect(expiring.httpMock.expectOne(`${API}/v2/auth/logout`).request.headers.get('Authorization')).toBe('Bearer a2');
+  });
+
   it('sans session, la requête part sans jeton', async () => {
     const { http, httpMock } = setup(null);
     void firstValueFrom(http.get(`${API}/v2/objectives`)).catch(() => undefined);

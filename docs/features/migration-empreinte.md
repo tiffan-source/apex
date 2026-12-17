@@ -36,7 +36,7 @@ Redirections : `/objective/:id` → `/objectifs/:id` ; `/matrice`, `/matrix` et 
 
 **Ce qui sort de l'interface**, par décision du périmètre V1 : l'écran Focus du jour (le quadrant « Maintenant » de la matrice devait jouer ce rôle ; la matrice attend l'API, § 4), les cartes de statistiques du tableau de bord, les toasts.
 
-**Ce qui attend le back-end** (aucun cas d'usage n'existe) : laisser filer un objectif, une étape ou un pas ; la pause et la reprise ; la déconnexion ; les domaines de vie ; les échéances des pas ; les empreintes et les paliers. Les maquettes qui les montrent sont suivies sans ces éléments.
+**Ce qui attend le back-end** (aucun cas d'usage n'existe) : laisser filer un objectif, une étape ou un pas ; la pause et la reprise ; les domaines de vie ; les échéances des pas ; les empreintes et les paliers. Les maquettes qui les montrent sont suivies sans ces éléments.
 
 ## 4. Le vocabulaire et les données
 
@@ -91,7 +91,7 @@ Empreinte tutoie, en phrases courtes. Jamais : « échec », « erreur », « ra
 
 ## 8. Le thème
 
-`provideEmpreinte({ theme: 'jour' })` dans `app.config.ts` ; le script d'`index.html` applique le thème retenu avant le démarrage, comme la vitrine. Les réglages de la coque proposent Jour, Nuit et « Comme l'appareil ».
+`provideEmpreinte({ theme: 'jour' })` dans `app.config.ts` ; le script d'`index.html` applique le thème retenu avant le démarrage, comme la vitrine. Les réglages de la coque proposent Jour, Nuit et « Comme l'appareil », puis, après un séparateur, « Me déconnecter ».
 
 ## 9. L'ordre du travail
 
@@ -125,7 +125,8 @@ Le client n'a plus ni domaine ni infrastructure : il appelle l'API d'Apex Brain 
 - **Le workflow d'Akari** tourne dans le serveur : une panne ramène le tour au repos avec `lastError` (plus de « Akari réfléchit… » sans fin), sans inspecteur Stately.
 - **Les longueurs** : l'API borne un nom à 200 caractères, une description ou un pourquoi à 5 000 (`TEXT_MAX_LENGTH`, `api.models.ts`), un message à Akari à 4 000. Les formulaires s'arrêtent avant (`limitText`, `sheet-validation.ts` ; `[formField]` pose `maxlength`), et e-champ dit « C'est un peu long : … caractères au plus. » pour un texte écrit avant cette limite. La zone de réponse d'Akari ne borne pas encore son message : l'API le refuse, la note le dit, et le message revient dans la zone de réponse.
 - **Effacer** (7 novembre 2026) : `DELETE /v1/objectives/{id}` (un objectif ou une étape, avec tout ce qui en dépend) et `DELETE /v1/tasks/{id}` ont leur geste, en trois poids, comme dans la maquette « Effacer » : un pas part tout de suite par son × et sa trace le laisse revenir (« Remettre » ; une trace à la fois : un autre pas effacé fait partir pour de bon celui qui attendait) ; une étape part après une validation sur place, au pied de l'étape ouverte, qui dit ce qu'elle emporte (l'arête la montre en pointillés, « Sort du plan ») ; l'objectif part depuis le pied de la feuille « Modifier l'objectif », quand on a réécrit son nom, puis l'écran revient à la liste. Les composants viennent d'Empreinte 0.6.0, les mots propres à Apex de `app/objective/erase-labels.ts`. Le store (`withDeleteTask`, `withDeleteObjective`) retire tout de suite ce qui part, le remet à sa place si l'API ne l'efface pas (et relit les objectifs si l'issue est inconnue : l'API dit ce qui est vrai), et tient un élément déjà effacé (404) pour effacé. Un pas qui n'est pas encore enregistré n'a pas de × ; effacer une étape ou l'objectif fait d'abord partir le pas dont la trace attendait. La feuille de confirmation ne propose pas « Laisser filer » : ce cas d'usage manque encore (§ 3).
-- **Encore à faire côté client** : la déconnexion (`POST /v2/auth/logout`) et retirer une échéance (`removeObjectiveDeadline`) existent dans l'API mais attendent leur geste dans l'interface. Laisser filer (objectif, étape, pas), la pause et la reprise, les domaines de vie, les échéances des pas, les empreintes et les paliers attendent encore leurs cas d'usage (§ 3).
+- **La déconnexion et le retrait d'une échéance** ont leur geste (17 décembre 2026). « Me déconnecter » est la dernière entrée du menu « Réglages », après un séparateur : `POST /v2/auth/logout` ferme la session du serveur, puis celle du navigateur se ferme, même si le serveur n'a pas répondu, et la personne retourne à la connexion. Dans les feuilles « Modifier l'objectif » et « Modifier l'étape », « Pour quand » est facultatif : vider le champ retire l'horizon (`removeObjectiveDeadline`), et l'aide du champ le dit quand il y en a un. Une date laissée incomplète n'est pas un champ vidé : la feuille la signale et n'enregistre rien.
+- **Encore sans cas d'usage** : laisser filer (objectif, étape, pas), la pause et la reprise, les domaines de vie, les échéances des pas, les empreintes et les paliers (§ 3).
 - **Plus aucune règle métier dans le client** (2 novembre 2026) : fait ou non fait vient de l'API (`done`) ; le quadrant d'un pas est retiré du client. Il attend le champ d'Apex Brain (§ 4 ; `docs/technical/data-flow.md`, « What the client does not compute ») : d'ici là, la matrice est retirée de la navigation. Le déplacement d'un pas vers un quadrant, lui, ne revient pas (§ 4).
 
 ### Apex Brain : rôles, quota d'Akari et flux de l'assistant (17 décembre 2026)
